@@ -67,6 +67,12 @@ type HTTPRouteReconciler struct {
 	WildcardListeners []WildcardListener
 	// HTTPRedirect adds a catch-all port 80 listener redirecting to HTTPS (--http-redirect)
 	HTTPRedirect bool
+	// ListenerTLSOptions are set as tls.options on every HTTPS listener ingress-doperator manages
+	// (--gateway-listener-tls-options)
+	ListenerTLSOptions map[string]string
+	// ListenerTLSOptionsByClass add to and override ListenerTLSOptions on the Gateways whose
+	// Ingress class matches (--gateway-listener-tls-options-by-class)
+	ListenerTLSOptionsByClass []translator.IngressClassAnnotationsRule
 
 	// Debouncing state
 	gatewayUpdateDebouncer *gatewayUpdateDebouncer
@@ -547,6 +553,11 @@ func (r *HTTPRouteReconciler) reconcileGatewayListeners(
 
 		// Update Gateway listeners to match desired state (incremental updates)
 		desiredTLS, certMismatches, tlsUnknown := r.buildDesiredListenerTLS(ctx, desiredState, routes)
+		source := r.firstSourceIngress(ctx, routes)
+		options := r.listenerTLSOptions(source)
+		for hostname, tls := range desiredTLS {
+			desiredTLS[hostname] = withTLSOptions(tls, options)
+		}
 
 		updated := r.removeStaleListeners(gateway, desiredState, logger)
 		// The HTTP listener goes before new hostname listeners, so it is not the one left out at the limit.
@@ -556,7 +567,7 @@ func (r *HTTPRouteReconciler) reconcileGatewayListeners(
 		if r.applyDesiredListeners(gateway, desiredState, desiredTLS, tlsUnknown, logger) {
 			updated = true
 		}
-		if r.applyConfiguredGatewayAnnotations(gateway, r.firstSourceIngress(ctx, routes)) {
+		if r.applyConfiguredGatewayAnnotations(gateway, source) {
 			updated = true
 		}
 		if len(routes) == 0 && onlyHTTPListener(gateway) {
@@ -745,6 +756,7 @@ func (r *HTTPRouteReconciler) updateGatewayListeners(
 	}
 
 	desiredTLS, certMismatches := r.buildTLSForRouteFromIngress(httpRoute, ingress)
+	options := r.listenerTLSOptions(ingress)
 
 	for _, hostname := range listenerHostnames(r.WildcardListeners, httpRoute.Spec.Hostnames) {
 		hostnameStr := string(hostname)
@@ -752,6 +764,7 @@ func (r *HTTPRouteReconciler) updateGatewayListeners(
 		if wildcard, ok := wildcardTLS(r.WildcardListeners, hostnameStr); ok {
 			tlsConfig = wildcard
 		}
+		tlsConfig = withTLSOptions(tlsConfig, options)
 		listenerIdx, blocked := findListenerForHostname(gateway, hostnameStr)
 		if blocked {
 			logger.Info("Hostname is served by a listener not managed by ingress-doperator, leaving it",
@@ -1561,7 +1574,7 @@ func (r *HTTPRouteReconciler) firstSourceIngress(
 	ctx context.Context,
 	routes []gatewayv1.HTTPRoute,
 ) *networkingv1.Ingress {
-	if len(r.InfrastructureAnnotationsByClass) == 0 {
+	if len(r.InfrastructureAnnotationsByClass) == 0 && len(r.ListenerTLSOptionsByClass) == 0 {
 		return nil
 	}
 	for i := range routes {

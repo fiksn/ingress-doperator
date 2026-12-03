@@ -196,6 +196,8 @@ func main() {
 		DefaultGatewayAnnotations:        cfg.GatewayAnnotationsMap,
 		GatewayInfrastructureAnnotations: cfg.GatewayInfraAnnotationsMap,
 		InfrastructureAnnotationsByClass: cfg.InfrastructureAnnotationsByClass,
+		ListenerTLSOptions:               cfg.ListenerTLSOptionsMap,
+		ListenerTLSOptionsByClass:        cfg.ListenerTLSOptionsByClassRules,
 		IngressClassFilters:              cfg.IngressClassFilters,
 		IngressClassIgnoreFilters:        cfg.IngressClassIgnoreFilters,
 		IngressClassEmpty:                cfg.IngressClassEmpty,
@@ -234,11 +236,18 @@ func main() {
 		DefaultGatewayAnnotations:        cfg.GatewayAnnotationsMap,
 		GatewayInfrastructureAnnotations: cfg.GatewayInfraAnnotationsMap,
 		InfrastructureAnnotationsByClass: cfg.InfrastructureAnnotationsByClass,
+		ListenerTLSOptions:               cfg.ListenerTLSOptionsMap,
+		ListenerTLSOptionsByClass:        cfg.ListenerTLSOptionsByClassRules,
 		IngressClassEmpty:                cfg.IngressClassEmpty,
 		WildcardListeners:                cfg.ParsedWildcardListeners,
 		HTTPRedirect:                     cfg.HTTPRedirect,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "HTTPRoute")
+		os.Exit(1)
+	}
+
+	if err = setupGatewaySnippetsPolicyController(mgr, cfg); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "GatewaySnippetsPolicy")
 		os.Exit(1)
 	}
 
@@ -325,6 +334,20 @@ func main() {
 	}
 }
 
+// setupGatewaySnippetsPolicyController registers the controller copying SnippetsPolicy templates
+// to Gateways when --gateway-snippets-policy is set.
+func setupGatewaySnippetsPolicyController(mgr ctrl.Manager, cfg operatorConfig) error {
+	if len(cfg.ParsedGatewaySnippetsPolicies) == 0 {
+		return nil
+	}
+	return (&controller.GatewaySnippetsPolicyReconciler{
+		Client:           mgr.GetClient(),
+		Scheme:           mgr.GetScheme(),
+		GatewayNamespace: cfg.GatewayNamespace,
+		Templates:        cfg.ParsedGatewaySnippetsPolicies,
+	}).SetupWithManager(mgr)
+}
+
 type operatorConfig struct {
 	MetricsAddr                     string
 	MetricsCertPath                 string
@@ -356,6 +379,9 @@ type operatorConfig struct {
 	GatewayAnnotations              string
 	GatewayInfraAnnotations         string
 	AnnotationsByClass              string
+	ListenerTLSOptions              string
+	ListenerTLSOptionsByClass       string
+	GatewaySnippetsPolicies         string
 	IngressClassFilter              string
 	IngressClassIgnoreFilter        string
 	IngressClassEmpty               string
@@ -381,6 +407,9 @@ type operatorConfig struct {
 	GatewayAnnotationsMap            map[string]string
 	GatewayInfraAnnotationsMap       map[string]string
 	InfrastructureAnnotationsByClass []translator.IngressClassAnnotationsRule
+	ListenerTLSOptionsMap            map[string]string
+	ListenerTLSOptionsByClassRules   []translator.IngressClassAnnotationsRule
+	ParsedGatewaySnippetsPolicies    []utils.IngressClassSnippetsFilter
 	WatchNamespaces                  []string
 	IgnoreNamespace                  string
 	IgnoreNamespaces                 []string
@@ -464,6 +493,16 @@ func parseOperatorConfig() (operatorConfig, zap.Options, error) {
 	flag.StringVar(&cfg.AnnotationsByClass, "annotations-by-class", "",
 		"Semicolon-separated list of ingressClassPattern:key=value pairs for Gateway infrastructure annotations "+
 			"(e.g., '*private*:k=v,k2=v2;*:k3=v3').")
+	flag.StringVar(&cfg.ListenerTLSOptions, "gateway-listener-tls-options", "",
+		"Comma-separated key=value pairs set as tls.options on every HTTPS listener ingress-doperator manages "+
+			"(e.g., 'nginx.org/ssl-ecdh-curve=X25519MLKEM768:X25519:prime256v1').")
+	flag.StringVar(&cfg.ListenerTLSOptionsByClass, "gateway-listener-tls-options-by-class", "",
+		"Semicolon-separated list of ingressClassPattern:key=value,key=value entries added to "+
+			"--gateway-listener-tls-options on Gateways of matching ingress classes ('!' matches when no other "+
+			"does, '!glob' the classes glob does not match).")
+	flag.StringVar(&cfg.GatewaySnippetsPolicies, "gateway-snippets-policy", "",
+		"Comma-separated list of gatewayNamePattern:snippetsPolicyName entries. The SnippetsPolicy in the "+
+			"Gateway namespace is copied as <name>-<gateway> for every managed Gateway whose name matches.")
 	flag.StringVar(&cfg.IngressClassSnippetsFilters, "ingress-class-snippets-filter", "",
 		"Comma-separated list of pattern:snippetsFilterName entries. "+
 			"If ingress class matches the glob, the SnippetsFilter is copied from the Gateway namespace and attached.")
@@ -593,6 +632,18 @@ func parseOperatorConfig() (operatorConfig, zap.Options, error) {
 	cfg.InfrastructureAnnotationsByClass, err = translator.ParseIngressClassAnnotationsByClass(cfg.AnnotationsByClass)
 	if err != nil {
 		return cfg, opts, fmt.Errorf("invalid annotations-by-class value: %w", err)
+	}
+	if cfg.ListenerTLSOptionsMap, err = controller.ParseListenerTLSOptions(cfg.ListenerTLSOptions); err != nil {
+		return cfg, opts, fmt.Errorf("invalid --gateway-listener-tls-options: %w", err)
+	}
+	cfg.ListenerTLSOptionsByClassRules, err = controller.ParseListenerTLSOptionsByClass(
+		cfg.ListenerTLSOptionsByClass, cfg.ListenerTLSOptionsMap)
+	if err != nil {
+		return cfg, opts, fmt.Errorf("invalid --gateway-listener-tls-options-by-class: %w", err)
+	}
+	cfg.ParsedGatewaySnippetsPolicies, err = utils.ParseIngressClassSnippetsFilters(cfg.GatewaySnippetsPolicies)
+	if err != nil {
+		return cfg, opts, fmt.Errorf("invalid --gateway-snippets-policy: %w", err)
 	}
 
 	return cfg, opts, nil

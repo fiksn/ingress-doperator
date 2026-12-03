@@ -85,8 +85,10 @@ func ParseIngressClassAnnotationsByClass(raw string) ([]IngressClassAnnotationsR
 }
 
 // ClassInfrastructureAnnotations returns the annotations of every rule whose pattern matches
-// ingressClass, merged in rule order (later rules win). When no pattern matches, the annotations
-// of the "!" fallback rules are returned instead. Returns an empty map when nothing applies.
+// ingressClass, merged in rule order (later rules win). A pattern is a glob, or "!" followed by a
+// glob to match the classes the glob does not (e.g. "!*wildcard*"). When no pattern matches, the
+// annotations of the "!" fallback rules are returned instead. Returns an empty map when nothing
+// applies.
 func ClassInfrastructureAnnotations(rules []IngressClassAnnotationsRule, ingressClass string) map[string]string {
 	matched := make(map[string]string)
 	fallback := make(map[string]string)
@@ -100,7 +102,7 @@ func ClassInfrastructureAnnotations(rules []IngressClassAnnotationsRule, ingress
 			}
 			continue
 		}
-		ok, err := filepath.Match(rule.Pattern, ingressClass)
+		ok, err := matchClassPattern(rule.Pattern, ingressClass)
 		if err != nil {
 			log.Log.WithName("classInfraAnnotations").Error(err, "Invalid ingress class pattern",
 				"pattern", rule.Pattern)
@@ -117,4 +119,14 @@ func ClassInfrastructureAnnotations(rules []IngressClassAnnotationsRule, ingress
 		return matched
 	}
 	return fallback
+}
+
+// matchClassPattern reports whether ingressClass matches the glob pattern, or, for "!glob",
+// whether it does not match glob.
+func matchClassPattern(pattern, ingressClass string) (bool, error) {
+	if negated, ok := strings.CutPrefix(pattern, "!"); ok {
+		matched, err := filepath.Match(negated, ingressClass)
+		return err == nil && !matched, err
+	}
+	return filepath.Match(pattern, ingressClass)
 }

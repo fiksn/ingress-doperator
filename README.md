@@ -174,7 +174,7 @@ spec:
     spec:
       containers:
       - name: webhook
-        image: fiksn/ingress-doperator-webhook:v0.1.9
+        image: fiksn/ingress-doperator-webhook:v0.1.10
         imagePullPolicy: Always
         command:
           - /webhook
@@ -906,6 +906,13 @@ The operator accepts the following command-line flags:
 --gateway-infrastructure-annotations string   Comma-separated key=value pairs for Gateway infrastructure annotations
 --annotations-by-class string                 Semicolon-separated ingressClassPattern:key=value pairs for Gateway
                                               infrastructure annotations (e.g., '*private*:k=v,k2=v2;*:k3=v3;!:k4=v4')
+--gateway-listener-tls-options string         Comma-separated key=value pairs set as tls.options on every managed
+                                              HTTPS listener (e.g., 'nginx.org/ssl-ecdh-curve=X25519MLKEM768:X25519')
+--gateway-listener-tls-options-by-class string
+                                              Semicolon-separated ingressClassPattern:key=value,key=value entries
+                                              added to --gateway-listener-tls-options ('!' as fallback)
+--gateway-snippets-policy string              Comma-separated gatewayNamePattern:snippetsPolicyName entries; the
+                                              SnippetsPolicy is copied as <name>-<gateway> for matching Gateways
 --reconcile-cache-persist                     Persist reconcile cache to ConfigMaps (default: true)
 --reconcile-cache-max-entries int             Max entries in reconcile cache (0 = unlimited)
 --clear-ingress-status-on-disable             Clear status.loadBalancer when disabling an Ingress (default: true)
@@ -1014,6 +1021,68 @@ metadata:
 The hostnames then move to that Gateway and its load balancer address. The
 `ingress-doperator.fiction.si/listener-gateway` annotation on HTTPRoutes is internal bookkeeping;
 changing it does not move a route.
+
+### Listener TLS options
+
+`--gateway-listener-tls-options` sets `tls.options` on every HTTPS listener ingress-doperator
+manages. `--gateway-listener-tls-options-by-class` adds or overrides options for the Gateways
+whose Ingress class matches a pattern, with the same `pattern:key=value,key=value;...` format
+as `--annotations-by-class`: `!` alone is the fallback for classes no other pattern matches, and
+`!` before a glob matches the classes the glob does not (e.g. `!*wildcard*`). NGINX Gateway Fabric 2.7+ reads
+`nginx.org/ssl-protocols`, `ssl-ciphers`, `ssl-prefer-server-ciphers`, `ssl-session-cache`,
+`ssl-session-timeout`, `ssl-ecdh-curve` and `ssl-certificate-cache`, e.g. post-quantum key
+exchange for the public Gateways:
+
+```bash
+./bin/operator --gateway-listener-tls-options-by-class='*public*:nginx.org/ssl-ecdh-curve=X25519MLKEM768:X25519:prime256v1'
+```
+
+```yaml
+listeners:
+  - name: app-example-com
+    protocol: HTTPS
+    tls:
+      options:
+        nginx.org/ssl-ecdh-curve: X25519MLKEM768:X25519:prime256v1
+```
+
+Keys and the limit of 16 options are checked at startup, because the API server rejects a
+Gateway that breaks them. NGINX Gateway Fabric checks the values. NGINX itself still rejects
+the whole Gateway configuration when its OpenSSL does not know a curve (`X25519MLKEM768` needs
+OpenSSL 3.5+), so try a new value on one Gateway class first. New listeners get the options right
+away; existing listeners get them on the next Gateway listener reconcile (on any HTTPRoute
+change, and at operator start).
+
+### Per-Gateway SnippetsPolicies
+
+For NGINX configuration that has no listener option, `--gateway-snippets-policy` copies a
+SnippetsPolicy template from the Gateway namespace to every managed Gateway whose name matches
+a glob pattern, e.g. `--gateway-snippets-policy='*:pq-tls-groups'`:
+
+```yaml
+apiVersion: gateway.nginx.org/v1alpha1
+kind: SnippetsPolicy
+metadata:
+  name: pq-tls-groups
+  namespace: nginx-gateway
+spec:
+  targetRefs:                 # required by the CRD; point it at a Gateway that does not exist
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: template
+  snippets:
+    - context: http
+      value: ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;
+```
+
+Each copy is named `<template>-<gateway>`, targets only its Gateway and is owned by it, so it
+is deleted with the Gateway. Copies whose template is no longer matched or no longer exists are
+deleted, and a template that is itself a copy is ignored. Removing the flag altogether leaves the
+copies in place; delete them by the `ingress-doperator.fiction.si/gateway` annotation. Shards (`<base>-N`) and dedicated Gateways
+match by name like any other Gateway. The operator watches the templates and the copies: a
+created Gateway, an edited or deleted template, and an edited or deleted copy are synced right
+away. Snippets need NGINX Gateway Fabric with snippets enabled. As with any
+snippet, an invalid one makes NGINX reject the Gateway's whole configuration.
 
 ### Wildcard Listeners
 
@@ -1465,7 +1534,7 @@ left uncommitted; commit and tag it yourself.
 **Build and push your image to the location specified by `IMG`:**
 
 ```sh
-make docker-build docker-push IMG=fiksn/ingress-doperator:v0.1.9
+make docker-build docker-push IMG=fiksn/ingress-doperator:v0.1.10
 ```
 
 **NOTE:** This image ought to be published in the personal registry you specified.
@@ -1524,7 +1593,7 @@ Following the options to release and provide this solution to the users.
 1. Build the installer for the image built and published in the registry:
 
 ```sh
-make build-installer IMG=fiksn/ingress-doperator:v0.1.9
+make build-installer IMG=fiksn/ingress-doperator:v0.1.10
 ```
 
 **NOTE:** The makefile target mentioned above generates an 'install.yaml'

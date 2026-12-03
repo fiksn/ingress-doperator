@@ -116,6 +116,9 @@ The following table lists the configurable parameters of the ingress-doperator c
 | `operator.ingressAnnotationSnippetsAdd` | SnippetsFilter add rules based on ingress annotations | `""` |
 | `operator.ingressAnnotationSnippetsRemove` | SnippetsFilter remove rules based on ingress annotations | `""` |
 | `operator.annotationsByClass` | Class-based Gateway infrastructure annotations (`pattern:key=value,key=value;pattern2:key=value`) | `""` |
+| `operator.gatewayListenerTLSOptions` | `tls.options` on every managed HTTPS listener (`key=value,key=value`) | `""` |
+| `operator.gatewayListenerTLSOptionsByClass` | Class-based listener `tls.options` added on top (`pattern:key=value,key=value;pattern2:key=value`) | `""` |
+| `operator.gatewaySnippetsPolicy` | SnippetsPolicy templates copied per managed Gateway (`gatewayNamePattern:policyName,...`) | `""` |
 | `operator.reconcileCachePersist` | Persist reconcile cache to ConfigMaps | `true` |
 | `operator.reconcileCacheMaxEntries` | Max entries in reconcile cache (0 = unlimited) | `0` |
 | `operator.clearIngressStatusOnDisable` | Clear status.loadBalancer when disabling an Ingress | `true` |

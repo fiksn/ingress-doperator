@@ -3,4 +3,42 @@ updates:
   - package-ecosystem: "gomod"
     directory: "/"
     schedule:
-      interval: "daily"
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      # k8s.io/* and the controller-runtime/gateway-api releases built on them must move together.
+      kubernetes:
+        patterns:
+          - "k8s.io/*"
+          - "sigs.k8s.io/*"
+      go:
+        patterns:
+          - "*"
+    ignore:
+      # Pinned to the version k8s.io/apimachinery requires: newer kube-openapi needs
+      # sigs.k8s.io/structured-merge-diff/v7, which apimachinery 0.37 does not build with.
+      # It moves with the k8s.io modules when they require a newer one.
+      - dependency-name: "k8s.io/kube-openapi"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
+        patterns:
+          - "*"

@@ -151,30 +151,33 @@ type IngressReconciler struct {
 	DefaultGatewayAnnotations        map[string]string
 	GatewayInfrastructureAnnotations map[string]string
 	InfrastructureAnnotationsByClass []translator.IngressClassAnnotationsRule
-	IngressClassFilters              []string
-	IngressClassIgnoreFilters        []string
-	IngressClassEmpty                string
-	UseIngress2Gateway               bool
-	Ingress2GatewayProvider          string
-	Ingress2GatewayIngressClass      string
-	HTTPRouteManager                 *utils.HTTPRouteManager
-	IngressClassSnippetsFilters      []utils.IngressClassSnippetsFilter
-	IngressNameSnippetsFilters       []utils.IngressClassSnippetsFilter
-	IngressAnnotationSnippetsAdd     []utils.IngressAnnotationSnippetsRule
-	IngressAnnotationSnippetsRemove  []utils.IngressAnnotationSnippetsRule
-	ClearIngressStatusOnDisable      bool
-	ReconcileCache                   map[string]utils.ReconcileCacheEntry
-	ReconcileCacheNamespace          string
-	ReconcileCacheBaseName           string
-	ReconcileCacheShards             int
-	ReconcileCachePersist            bool
-	ReconcileCacheMaxEntries         int
-	SelfDeletedIngresses             map[string]time.Time
-	SelfDeletedIngressesMu           sync.Mutex
-	reconcileCacheMu                 sync.Mutex
-	namedPortBackoff                 namedPortBackoff
-	errorLogMu                       sync.Mutex
-	errorLogLast                     map[string]time.Time
+	// ListenerTLSOptions and ListenerTLSOptionsByClass: see HTTPRouteReconciler.
+	ListenerTLSOptions              map[string]string
+	ListenerTLSOptionsByClass       []translator.IngressClassAnnotationsRule
+	IngressClassFilters             []string
+	IngressClassIgnoreFilters       []string
+	IngressClassEmpty               string
+	UseIngress2Gateway              bool
+	Ingress2GatewayProvider         string
+	Ingress2GatewayIngressClass     string
+	HTTPRouteManager                *utils.HTTPRouteManager
+	IngressClassSnippetsFilters     []utils.IngressClassSnippetsFilter
+	IngressNameSnippetsFilters      []utils.IngressClassSnippetsFilter
+	IngressAnnotationSnippetsAdd    []utils.IngressAnnotationSnippetsRule
+	IngressAnnotationSnippetsRemove []utils.IngressAnnotationSnippetsRule
+	ClearIngressStatusOnDisable     bool
+	ReconcileCache                  map[string]utils.ReconcileCacheEntry
+	ReconcileCacheNamespace         string
+	ReconcileCacheBaseName          string
+	ReconcileCacheShards            int
+	ReconcileCachePersist           bool
+	ReconcileCacheMaxEntries        int
+	SelfDeletedIngresses            map[string]time.Time
+	SelfDeletedIngressesMu          sync.Mutex
+	reconcileCacheMu                sync.Mutex
+	namedPortBackoff                namedPortBackoff
+	errorLogMu                      sync.Mutex
+	errorLogLast                    map[string]time.Time
 }
 
 // getTranslator creates a translator instance with the reconciler's configuration
@@ -823,6 +826,8 @@ func (r *IngressReconciler) newGatewayListenerReconciler() *HTTPRouteReconciler 
 		IngressClassEmpty:                r.IngressClassEmpty,
 		WildcardListeners:                r.WildcardListeners,
 		HTTPRedirect:                     r.HTTPRedirect,
+		ListenerTLSOptions:               r.ListenerTLSOptions,
+		ListenerTLSOptionsByClass:        r.ListenerTLSOptionsByClass,
 	}
 }
 

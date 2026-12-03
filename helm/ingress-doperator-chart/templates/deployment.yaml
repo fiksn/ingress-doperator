@@ -91,6 +91,15 @@ spec:
             {{- if .Values.operator.annotationsByClass }}
             - --annotations-by-class={{ .Values.operator.annotationsByClass }}
             {{- end }}
+            {{- with .Values.operator.gatewayListenerTLSOptions }}
+            - --gateway-listener-tls-options={{ . }}
+            {{- end }}
+            {{- with .Values.operator.gatewayListenerTLSOptionsByClass }}
+            - --gateway-listener-tls-options-by-class={{ . }}
+            {{- end }}
+            {{- with .Values.operator.gatewaySnippetsPolicy }}
+            - --gateway-snippets-policy={{ . }}
+            {{- end }}
             - --gateway-annotation-filters={{ .Values.operator.gatewayAnnotationFilters }}
             - --httproute-annotation-filters={{ .Values.operator.httpRouteAnnotationFilters }}
             {{- if not .Values.operator.reconcileCachePersist }}

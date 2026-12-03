@@ -5,7 +5,7 @@ replicaCount: 1
 image:
   repository: fiksn/ingress-doperator
   pullPolicy: IfNotPresent
-  tag: v0.1.9
+  tag: v0.1.10
 
 imagePullSecrets: []
 nameOverride: ""
@@ -122,9 +122,19 @@ operator:
   # Gateway infrastructure annotations (comma-separated key=value pairs)
   gatewayInfraAnnotations: ""
 
-  # Class-based infrastructure annotations (pattern:key=value,key=value;pattern2:key=value;!:key=value as fallback)
+  # Class-based infrastructure annotations (pattern:key=value,key=value;pattern2:key=value;!:key=value as fallback;
+  # a pattern starting with ! matches the classes the rest does not, e.g. !*wildcard*)
   annotationsByClass: "*private*:service.beta.kubernetes.io/aws-load-balancer-internal=true,service.beta.kubernetes.io/aws-load-balancer-scheme=internal;*public*:service.beta.kubernetes.io/aws-load-balancer-internal=false,service.beta.kubernetes.io/aws-load-balancer-scheme=internet-facing;*:service.beta.kubernetes.io/aws-load-balancer-nlb-target-type=ip,service.beta.kubernetes.io/aws-load-balancer-type=nlb"
   # annotationsByClass: "*private*:service.beta.kubernetes.io/aws-load-balancer-internal=true,service.beta.kubernetes.io/aws-load-balancer-scheme=internal;*public*:service.beta.kubernetes.io/aws-load-balancer-internal=false,service.beta.kubernetes.io/aws-load-balancer-scheme=internet-facing;*:service.beta.kubernetes.io/aws-load-balancer-type=external" # when using `https://github.com/kubernetes-sigs/aws-load-balancer-controller`
+
+  # tls.options on every HTTPS listener ingress-doperator manages (comma-separated key=value pairs),
+  # e.g. "nginx.org/ssl-ecdh-curve=X25519MLKEM768:X25519:prime256v1" (NGINX Gateway Fabric 2.7+)
+  gatewayListenerTLSOptions: ""
+  # Class-based listener tls.options added on top (same pattern syntax as annotationsByClass)
+  gatewayListenerTLSOptionsByClass: ""
+  # SnippetsPolicy templates (in the Gateway namespace) copied as <name>-<gateway> for every managed
+  # Gateway whose name matches (comma-separated gatewayNamePattern:snippetsPolicyName entries)
+  gatewaySnippetsPolicy: ""
 
   # Annotation filters (comma-separated prefixes to exclude)
   gatewayAnnotationFilters: "ingress.kubernetes.io,cert-manager.io,nginx.ingress.kubernetes.io,kubectl.kubernetes.io,kubernetes.io/ingress.class,traefik.ingress.kubernetes.io,ingress-doperator.fiction.si"
