@@ -187,6 +187,7 @@ func main() {
 		AllowExternalNameServices:        cfg.ExternalNameServices == externalNameServicesAllow,
 		WildcardListeners:                cfg.ParsedWildcardListeners,
 		HTTPRedirect:                     cfg.HTTPRedirect,
+		TrustForwardedProto:              cfg.HTTPRedirectTrustForwardedProto,
 		EnableDeletion:                   cfg.EnableDeletion,
 		HostnameRewriteFrom:              cfg.HostnameRewriteFrom,
 		HostnameRewriteTo:                cfg.HostnameRewriteTo,
@@ -370,6 +371,7 @@ type operatorConfig struct {
 	ExternalNameServices            string
 	WildcardListeners               string
 	HTTPRedirect                    bool
+	HTTPRedirectTrustForwardedProto bool
 	GatewayAnnotationFilters        string
 	HTTPRouteAnnotationFilters      string
 	EnableDeletion                  bool
@@ -467,6 +469,10 @@ func parseOperatorConfig() (operatorConfig, zap.Options, error) {
 	flag.BoolVar(&cfg.HTTPRedirect, "http-redirect", false,
 		"If true, every managed Gateway gets a port 80 listener redirecting HTTP to HTTPS; hostnames "+
 			"ingress-nginx serves over plain HTTP (no TLS, or ssl-redirect: \"false\") are served there instead")
+	flag.BoolVar(&cfg.HTTPRedirectTrustForwardedProto, "http-redirect-trust-forwarded-proto", false,
+		"If true (with --http-redirect), plain HTTP requests carrying 'X-Forwarded-Proto: https' are served "+
+			"instead of redirected, e.g. from Cloudflare's Flexible SSL mode. Any client reaching port 80 can "+
+			"send the header, so only use it when port 80 is reachable through such a proxy only")
 	flag.BoolVar(&cfg.EnableDeletion, "enable-deletion", false,
 		"If true, delete HTTPRoute when Ingress is deleted (a managed Gateway is deleted once no routes remain)")
 	flag.StringVar(&cfg.HostnameRewriteFrom, "hostname-rewrite-from", "",
@@ -607,6 +613,9 @@ func parseOperatorConfig() (operatorConfig, zap.Options, error) {
 	cfg.ParsedWildcardListeners, err = controller.ParseWildcardListeners(cfg.WildcardListeners)
 	if err != nil {
 		return cfg, opts, fmt.Errorf("invalid wildcard-listeners value: %w", err)
+	}
+	if cfg.HTTPRedirectTrustForwardedProto && !cfg.HTTPRedirect {
+		return cfg, opts, fmt.Errorf("--http-redirect-trust-forwarded-proto requires --http-redirect")
 	}
 	cfg.OneGatewayPerIngressPatterns, err = controller.ParseOneGatewayPerIngress(cfg.OneGatewayPerIngress)
 	if err != nil {

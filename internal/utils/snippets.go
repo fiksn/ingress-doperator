@@ -113,6 +113,9 @@ type AuthInputs struct {
 	// DNSResolver tells that NGINX has a resolver (NGINX Gateway Fabric's NginxProxy
 	// dnsResolver), so snippets may proxy to hosts resolved per request (mirror-target).
 	DNSResolver bool
+	// TrustForwardedProto tells that a request carrying "X-Forwarded-Proto: https" came in over
+	// HTTPS at a proxy in front, so force-ssl-redirect does not redirect it.
+	TrustForwardedProto bool
 }
 
 var nginxIngressDirectiveWhitelist = map[string]struct{}{
@@ -559,6 +562,7 @@ func BuildNginxIngressSnippets(
 	})
 
 	state := ingestNginxIngressAnnotations(annotations, keys, suppress)
+	state.trustForwardedProto = auth.TrustForwardedProto
 	lines, warnings := buildNginxDirectiveLines(state)
 	authHTTP, authServer, authLocation, authWarnings := buildAuthRequestConfig(state.auth, auth)
 	warnings = append(warnings, authWarnings...)
@@ -617,6 +621,7 @@ type nginxIngressSnippetState struct {
 	customHTTPErrors      []string
 	rewriteTarget         string
 	useRegex              bool
+	trustForwardedProto   bool
 	auth                  authState
 	mirror                mirrorState
 	cors                  corsState
@@ -978,6 +983,9 @@ func appendForceSSLRedirectLines(lines []string, state nginxIngressSnippetState)
 		"set $ingress_doperator_needs_redirect 0;",
 		"if ($scheme != \"https\") { set $ingress_doperator_needs_redirect 1; }",
 	)
+	if state.trustForwardedProto {
+		lines = append(lines, "if ($http_x_forwarded_proto = \"https\") { set $ingress_doperator_needs_redirect 0; }")
+	}
 	for _, header := range state.sslProxyHeaders {
 		lines = append(lines, fmt.Sprintf(
 			"if ($http_%s = %q) { set $ingress_doperator_needs_redirect 0; }",

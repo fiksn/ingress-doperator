@@ -325,3 +325,20 @@ func TestAppRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestForceSSLRedirect_TrustsForwardedProtoOnlyWhenConfigured(t *testing.T) {
+	annotations := map[string]string{authPrefix + "force-ssl-redirect": "true"}
+	trustLine := `if ($http_x_forwarded_proto = "https") { set $ingress_doperator_needs_redirect 0; }`
+
+	for _, trust := range []bool{false, true} {
+		snippets, _, _ := BuildNginxIngressSnippets(annotations, AuthInputs{Identifier: "team-app", TrustForwardedProto: trust}, nil)
+		location := snippetValue(snippets, "http.server.location")
+
+		if got := strings.Contains(location, trustLine); got != trust {
+			t.Errorf("TrustForwardedProto=%v: header check present = %v:\n%s", trust, got, location)
+		}
+		if trust && strings.Index(location, trustLine) > strings.Index(location, "return 308") {
+			t.Errorf("header check must come before the redirect:\n%s", location)
+		}
+	}
+}

@@ -104,6 +104,7 @@ The following table lists the configurable parameters of the ingress-doperator c
 | `operator.oneGatewayPerIngress` | Comma-separated `namespace/name` globs of Ingresses that get a dedicated Gateway (`true` = all) | `""` |
 | `operator.wildcardListeners` | Comma-separated `*.<domain>=<namespace>/<secret>` entries; matching hostnames share one wildcard listener | `""` |
 | `operator.httpRedirect` | Add a port 80 listener redirecting HTTP to HTTPS; HTTP-only hosts are served on it | `false` |
+| `operator.httpRedirectTrustForwardedProto` | With `httpRedirect`: serve plain HTTP requests carrying `X-Forwarded-Proto: https` instead of redirecting them (proxy in front only) | `false` |
 | `operator.gatewaySharding` | Spill shared Gateways over to `<name>-2`, `<name>-3`, ... at the 64-listener limit | `false` |
 | `operator.externalNameServices` | `allow` once NGINX Gateway Fabric's `NginxProxy` has a DNS resolver: translates `ExternalName` backends and `mirror-target`; `skip` leaves both out with warnings | `"skip"` |
 | `operator.enableDeletion` | Delete resources when Ingress is deleted | `false` |

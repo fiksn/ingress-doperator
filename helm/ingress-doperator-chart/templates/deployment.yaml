@@ -55,6 +55,9 @@ spec:
             {{- if .Values.operator.httpRedirect }}
             - --http-redirect=true
             {{- end }}
+            {{- if .Values.operator.httpRedirectTrustForwardedProto }}
+            - --http-redirect-trust-forwarded-proto=true
+            {{- end }}
             {{- if .Values.operator.gatewaySharding }}
             - --gateway-sharding=true
             {{- end }}

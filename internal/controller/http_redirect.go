@@ -111,7 +111,8 @@ func classifyHostnames(
 // httpListenerRoutes returns the HTTPRoutes serving the Ingress. Without --http-redirect that is
 // httpRoute as is. With it, httpRoute keeps the hostnames served over HTTPS, and a <name>-http copy
 // attached to the catch-all port 80 listener carries the hostnames served over plain HTTP; a route
-// left without hostnames is dropped.
+// left without hostnames is dropped. With --http-redirect-trust-forwarded-proto, the hostnames
+// redirected to HTTPS also get a <name>-http-forwarded route (see forwardedProtoRoute).
 func (r *IngressReconciler) httpListenerRoutes(
 	ingress *networkingv1.Ingress,
 	trans *translator.Translator,
@@ -126,6 +127,9 @@ func (r *IngressReconciler) httpListenerRoutes(
 	httpHosts = keepRouteHostnames(httpHosts, httpRoute)
 
 	var routes []*gatewayv1.HTTPRoute
+	if redirected := redirectedHostnames(httpsHosts, httpHosts); r.TrustForwardedProto && len(redirected) > 0 {
+		routes = append(routes, forwardedProtoRoute(httpRoute, redirected))
+	}
 	if len(httpHosts) > 0 {
 		plain := httpRoute.DeepCopy()
 		plain.Name += httpRouteSuffix
@@ -140,6 +144,22 @@ func (r *IngressReconciler) httpListenerRoutes(
 		routes = append([]*gatewayv1.HTTPRoute{httpRoute}, routes...)
 	}
 	return routes
+}
+
+// redirectedHostnames returns the HTTPS hostnames that are not also served over plain HTTP, i.e.
+// those whose plain HTTP requests are redirected.
+func redirectedHostnames(httpsHosts, httpHosts []gatewayv1.Hostname) []gatewayv1.Hostname {
+	plain := make(map[gatewayv1.Hostname]bool, len(httpHosts))
+	for _, host := range httpHosts {
+		plain[host] = true
+	}
+	redirected := make([]gatewayv1.Hostname, 0, len(httpsHosts))
+	for _, host := range httpsHosts {
+		if !plain[host] {
+			redirected = append(redirected, host)
+		}
+	}
+	return redirected
 }
 
 // keepRouteHostnames returns the hostnames that httpRoute serves.

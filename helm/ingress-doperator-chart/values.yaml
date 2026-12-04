@@ -5,7 +5,7 @@ replicaCount: 1
 image:
   repository: fiksn/ingress-doperator
   pullPolicy: IfNotPresent
-  tag: v0.1.10
+  tag: v0.1.11
 
 imagePullSecrets: []
 nameOverride: ""
@@ -95,6 +95,10 @@ operator:
   # If true, every managed Gateway gets a catch-all port 80 listener redirecting HTTP to HTTPS;
   # hosts ingress-nginx serves over plain HTTP (no TLS, or ssl-redirect: "false") are served there.
   httpRedirect: false
+  # If true (with httpRedirect), plain HTTP requests carrying "X-Forwarded-Proto: https" are served
+  # instead of redirected, e.g. from Cloudflare's Flexible SSL mode. Any client reaching port 80
+  # can send that header, so only enable it when port 80 is reachable through such a proxy only.
+  httpRedirectTrustForwardedProto: false
 
   # If true, delete HTTPRoute and Gateway when Ingress is deleted
   enableDeletion: false

@@ -194,3 +194,60 @@ func TestListenerTLSOptions_NoneConfiguredLeavesOptionsUnset(t *testing.T) {
 		}
 	}
 }
+
+// The per-route merge that runs for every HTTPRoute at operator start must bring the options of
+// existing listeners in line, or a changed flag only reaches listeners created afterwards.
+func TestListenerTLSOptions_RouteMergeUpdatesExistingListeners(t *testing.T) {
+	const host = "web.example.com"
+	ingress := classIngress("nginx-private")
+	ingress.Spec.Rules = []networkingv1.IngressRule{{Host: host}}
+	ingress.Spec.TLS = []networkingv1.IngressTLS{{Hosts: []string{host}, SecretName: "web-tls"}}
+	route := testRoute("web", "nginx-private", "nginx-private", host)
+	newGateway := func(options map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue) *gatewayv1.Gateway {
+		gw := testGateway("nginx-private", true, host)
+		gw.Spec.Listeners[0].Name = gatewayv1.SectionName(translator.ListenerNameForHostname(host))
+		mode := gatewayv1.TLSModeTerminate
+		gw.Spec.Listeners[0].TLS = &gatewayv1.ListenerTLSConfig{
+			Mode:            &mode,
+			CertificateRefs: []gatewayv1.SecretObjectReference{{Name: "web-tls"}},
+			Options:         options,
+		}
+		return gw
+	}
+	pq := map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue{ecdhCurveOption: pqCurves}
+
+	tests := []struct {
+		name        string
+		existing    map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue
+		configured  map[string]string
+		wantUpdated bool
+		want        map[string]string
+	}{
+		{name: "options added", configured: map[string]string{ecdhCurveOption: pqCurves},
+			wantUpdated: true, want: map[string]string{ecdhCurveOption: pqCurves}},
+		{name: "options unchanged", existing: pq, configured: map[string]string{ecdhCurveOption: pqCurves},
+			wantUpdated: false, want: map[string]string{ecdhCurveOption: pqCurves}},
+		{name: "options removed", existing: pq, wantUpdated: true, want: map[string]string{}},
+		{name: "none configured or set", wantUpdated: false, want: map[string]string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gw := newGateway(tt.existing)
+			r := newReleaseReconciler(t)
+			r.ListenerTLSOptions = tt.configured
+
+			updated, _ := r.updateGatewayListeners(context.Background(), gw, route, ingress)
+
+			if updated != tt.wantUpdated {
+				t.Errorf("updateGatewayListeners() updated = %v, want %v", updated, tt.wantUpdated)
+			}
+			got := tlsOptionsOf(gw.Spec.Listeners[0])
+			if len(got) != len(tt.want) || got[ecdhCurveOption] != tt.want[ecdhCurveOption] {
+				t.Errorf("listener tls.options = %v, want %v", got, tt.want)
+			}
+			if len(gw.Spec.Listeners[0].TLS.CertificateRefs) != 1 {
+				t.Errorf("certificateRefs changed: %v", gw.Spec.Listeners[0].TLS.CertificateRefs)
+			}
+		})
+	}
+}

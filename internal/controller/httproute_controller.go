@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"sort"
 	"strings"
@@ -776,9 +777,14 @@ func (r *HTTPRouteReconciler) updateGatewayListeners(
 			if r.addNamespaceToListener(&gateway.Spec.Listeners[listenerIdx], httpRoute.Namespace) {
 				updated = true
 			}
-			// Only set TLS if listener doesn't have it yet
-			if gateway.Spec.Listeners[listenerIdx].TLS == nil && tlsConfig != nil {
-				gateway.Spec.Listeners[listenerIdx].TLS = tlsConfig
+			// Only set TLS if listener doesn't have it yet; keep its tls.options in line with the
+			// configured ones, so changed options also reach existing listeners.
+			listener := &gateway.Spec.Listeners[listenerIdx]
+			if listener.TLS == nil && tlsConfig != nil {
+				listener.TLS = tlsConfig
+				updated = true
+			} else if listener.TLS != nil && !maps.Equal(listener.TLS.Options, options) {
+				listener.TLS = withTLSOptions(listener.TLS, options)
 				updated = true
 			}
 		} else {

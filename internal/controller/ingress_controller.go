@@ -141,6 +141,7 @@ type IngressReconciler struct {
 	GatewaySharding                  bool     // spread shared Gateways over <name>, <name>-2, ...
 	WildcardListeners                []WildcardListener
 	HTTPRedirect                     bool // catch-all port 80 listener redirecting to HTTPS
+	TrustForwardedProto              bool // serve redirected hosts on port 80 to X-Forwarded-Proto: https requests
 	AllowExternalNameServices        bool // translate Ingresses with ExternalName backends (--external-name-services=allow)
 	EnableDeletion                   bool
 	HostnameRewriteFrom              string
@@ -1238,8 +1239,9 @@ func (r *IngressReconciler) buildAuthInputs(
 	ingress *networkingv1.Ingress,
 ) utils.AuthInputs {
 	inputs := utils.AuthInputs{
-		Identifier:  utils.AuthIdentifier(ingress.Namespace, ingress.Name),
-		DNSResolver: r.AllowExternalNameServices,
+		Identifier:          utils.AuthIdentifier(ingress.Namespace, ingress.Name),
+		DNSResolver:         r.AllowExternalNameServices,
+		TrustForwardedProto: r.TrustForwardedProto,
 	}
 	if ingress.Annotations == nil {
 		return inputs

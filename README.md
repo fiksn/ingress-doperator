@@ -174,7 +174,7 @@ spec:
     spec:
       containers:
       - name: webhook
-        image: fiksn/ingress-doperator-webhook:v0.1.10
+        image: fiksn/ingress-doperator-webhook:v0.1.11
         imagePullPolicy: Always
         command:
           - /webhook
@@ -867,6 +867,9 @@ The operator accepts the following command-line flags:
 --http-redirect                               Add a catch-all port 80 listener redirecting HTTP to HTTPS; hosts
                                               served over plain HTTP by ingress-nginx are served on it
                                               (default: false)
+--http-redirect-trust-forwarded-proto         With --http-redirect, serve plain HTTP requests carrying
+                                              'X-Forwarded-Proto: https' instead of redirecting them
+                                              (default: false)
 --wildcard-listeners string                   Comma-separated '*.<domain>=<namespace>/<secret>' entries; hostnames
                                               one label below <domain> share one listener with that certificate
                                               (default: "")
@@ -1049,9 +1052,10 @@ listeners:
 Keys and the limit of 16 options are checked at startup, because the API server rejects a
 Gateway that breaks them. NGINX Gateway Fabric checks the values. NGINX itself still rejects
 the whole Gateway configuration when its OpenSSL does not know a curve (`X25519MLKEM768` needs
-OpenSSL 3.5+), so try a new value on one Gateway class first. New listeners get the options right
-away; existing listeners get them on the next Gateway listener reconcile (on any HTTPRoute
-change, and at operator start).
+OpenSSL 3.5+), so try a new value on one Gateway class first. The options are flags, so changing
+them restarts the operator; at start it reconciles every HTTPRoute and brings the `tls.options`
+of all its existing listeners in line, removing options that are no longer configured. Options
+set by hand on listeners ingress-doperator manages are replaced.
 
 ### Per-Gateway SnippetsPolicies
 
@@ -1143,6 +1147,25 @@ serve port 80:
   the operator did not create, is left alone.
 - Turning `--http-redirect` off again leaves the `http` listener and redirect routes in place;
   remove them manually.
+
+#### Behind a proxy that talks plain HTTP to the origin (`--http-redirect-trust-forwarded-proto`)
+
+A proxy such as Cloudflare in its Flexible SSL mode accepts HTTPS from clients but connects to the
+origin over plain HTTP, marking the request with `X-Forwarded-Proto: https`. The redirect route
+answers that request with a redirect to HTTPS, the client goes back to the proxy over HTTPS, and
+the redirect loops. With `--http-redirect-trust-forwarded-proto` (Helm:
+`operator.httpRedirectTrustForwardedProto`), every Ingress whose hostnames are redirected also
+gets an HTTPRoute `<route>-http-forwarded` on the `http` listener for those hostnames:
+
+- its rules are the HTTPS route's rules (paths, backends, filters, snippets) with the header match
+  `X-Forwarded-Proto: https` added, and they set `X-Forwarded-Proto: https` towards the backend,
+  which NGINX Gateway Fabric would otherwise replace with `http`;
+- a last rule redirects every other request on those hostnames to HTTPS, as before;
+- the `force-ssl-redirect` snippet also accepts the header.
+
+Any client that reaches port 80 directly can send the header and is then served over plain HTTP
+instead of redirected, so only enable it when port 80 is reachable through the proxy only.
+Switching the proxy to end-to-end TLS (Cloudflare: Full (strict)) avoids the loop without it.
 
 ### Adding Your Own Listeners (TCPRoute, UDPRoute, ...)
 
@@ -1534,7 +1557,7 @@ left uncommitted; commit and tag it yourself.
 **Build and push your image to the location specified by `IMG`:**
 
 ```sh
-make docker-build docker-push IMG=fiksn/ingress-doperator:v0.1.10
+make docker-build docker-push IMG=fiksn/ingress-doperator:v0.1.11
 ```
 
 **NOTE:** This image ought to be published in the personal registry you specified.
@@ -1593,7 +1616,7 @@ Following the options to release and provide this solution to the users.
 1. Build the installer for the image built and published in the registry:
 
 ```sh
-make build-installer IMG=fiksn/ingress-doperator:v0.1.10
+make build-installer IMG=fiksn/ingress-doperator:v0.1.11
 ```
 
 **NOTE:** The makefile target mentioned above generates an 'install.yaml'
