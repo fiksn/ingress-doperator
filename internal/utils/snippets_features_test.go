@@ -342,3 +342,42 @@ func TestForceSSLRedirect_TrustsForwardedProtoOnlyWhenConfigured(t *testing.T) {
 		}
 	}
 }
+
+func TestRateLimit_StatusCode(t *testing.T) {
+	tests := []struct {
+		name        string
+		annotations map[string]string
+		want        []string
+		warning     string
+	}{
+		{name: "your Ingress",
+			annotations: map[string]string{"limit-burst-multiplier": "2", "limit-connections": "10", "limit-rpm": "60",
+				"limit-status-code": "429"},
+			want: []string{"limit_conn doperator_team_app_conn 10;", "limit_req zone=doperator_team_app_rpm burst=120 nodelay;",
+				"limit_req_status 429;", "limit_conn_status 429;"}},
+		{name: "not set keeps the NGINX default",
+			annotations: map[string]string{"limit-rps": "5"}},
+		{name: "outside 400-599",
+			annotations: map[string]string{"limit-rps": "5", "limit-status-code": "302"}, warning: "400 to 599"},
+		{name: "not a number",
+			annotations: map[string]string{"limit-rps": "5", "limit-status-code": "too-many"}, warning: "400 to 599"},
+		{name: "without limits",
+			annotations: map[string]string{"limit-rate": "100", "limit-status-code": "429"}, warning: "no effect"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, location, warnings := featureSnippets(t, tt.annotations)
+
+			assertContainsAll(t, "location", location, tt.want)
+			if len(tt.want) == 0 && strings.Contains(location, "_status") {
+				t.Errorf("status directives emitted:\n%s", location)
+			}
+			if tt.warning != "" && !containsWarning(warnings, tt.warning) {
+				t.Errorf("missing warning %q: %v", tt.warning, warnings)
+			}
+			if tt.warning == "" && len(warnings) != 0 {
+				t.Errorf("unexpected warnings: %v", warnings)
+			}
+		})
+	}
+}

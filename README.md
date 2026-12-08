@@ -174,7 +174,7 @@ spec:
     spec:
       containers:
       - name: webhook
-        image: fiksn/ingress-doperator-webhook:v0.1.11
+        image: fiksn/ingress-doperator-webhook:v0.1.12
         imagePullPolicy: Always
         command:
           - /webhook
@@ -602,7 +602,10 @@ does it, into the Ingress's SnippetsFilter:
 - `limit_conn`;
 - `limit_rate` and `limit_rate_after` in kilobytes.
 
-Clients in `limit-whitelist` ranges are not limited. Rejected requests get NGINX's default `503`.
+Clients in `limit-whitelist` ranges are not limited. Rejected requests get NGINX's default `503`,
+or the status in `limit-status-code` (400–599), which sets `limit_req_status` and
+`limit_conn_status`. That annotation is an ingress-doperator extension: ingress-nginx ignores it
+and only sets the status globally (ConfigMap `limit-req-status-code` and `limit-conn-status-code`).
 The client address is the one NGINX sees, so behind a load balancer configure the NginxProxy
 `rewriteClientIP`.
 
@@ -1557,7 +1560,7 @@ left uncommitted; commit and tag it yourself.
 **Build and push your image to the location specified by `IMG`:**
 
 ```sh
-make docker-build docker-push IMG=fiksn/ingress-doperator:v0.1.11
+make docker-build docker-push IMG=fiksn/ingress-doperator:v0.1.12
 ```
 
 **NOTE:** This image ought to be published in the personal registry you specified.
@@ -1616,7 +1619,7 @@ Following the options to release and provide this solution to the users.
 1. Build the installer for the image built and published in the registry:
 
 ```sh
-make build-installer IMG=fiksn/ingress-doperator:v0.1.11
+make build-installer IMG=fiksn/ingress-doperator:v0.1.12
 ```
 
 **NOTE:** The makefile target mentioned above generates an 'install.yaml'

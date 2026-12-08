@@ -19,6 +19,7 @@ package utils
 import (
 	"fmt"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 )
@@ -32,6 +33,9 @@ const (
 	limitAllowlistKey       = "limit-allowlist"
 	limitRateKey            = "limit-rate"
 	limitRateAfterKey       = "limit-rate-after"
+	// limitStatusCodeKey is an ingress-doperator extension: ingress-nginx only sets the status of
+	// rejected requests globally (ConfigMap limit-req-status-code and limit-conn-status-code).
+	limitStatusCodeKey = "limit-status-code"
 
 	// ingress-nginx defaults: bursts of 5 times the limit, 5 MB zones keyed by client address.
 	defaultLimitBurstMultiplier = 5
@@ -48,6 +52,7 @@ type rateLimitState struct {
 	allowlist       string
 	rate            string
 	rateAfter       string
+	statusCode      string
 }
 
 func applyRateLimitIngressAnnotationValue(state *nginxIngressSnippetState, suffix, value string) bool {
@@ -66,6 +71,8 @@ func applyRateLimitIngressAnnotationValue(state *nginxIngressSnippetState, suffi
 		state.rateLimit.rate = value
 	case limitRateAfterKey:
 		state.rateLimit.rateAfter = value
+	case limitStatusCodeKey:
+		state.rateLimit.statusCode = value
 	default:
 		return false
 	}
@@ -75,7 +82,8 @@ func applyRateLimitIngressAnnotationValue(state *nginxIngressSnippetState, suffi
 // buildRateLimitConfig emulates the ingress-nginx rate limiting annotations with the zones and
 // limits ingress-nginx generates: limit_conn and limit_req zones per Ingress keyed by the client
 // address (exempting the limit-whitelist ranges), bursts of limit-burst-multiplier times the limit
-// without delay, and limit_rate / limit_rate_after in kilobytes per second.
+// without delay, and limit_rate / limit_rate_after in kilobytes per second. limit-status-code sets
+// the status of the requests the limits reject (NGINX default 503).
 func buildRateLimitConfig(limits rateLimitState, id string) (httpLines, location, warnings []string) {
 	positive := func(key, raw string) int {
 		if raw == "" {
@@ -119,6 +127,14 @@ func buildRateLimitConfig(limits rateLimitState, id string) (httpLines, location
 			location = append(location, fmt.Sprintf("limit_req zone=%s_%s burst=%d nodelay;",
 				zone, req.name, req.limit*multiplier))
 		}
+		statusLines, statusWarning := limitStatusLines(limits.statusCode)
+		location = append(location, statusLines...)
+		if statusWarning != "" {
+			warnings = append(warnings, statusWarning)
+		}
+	} else if limits.statusCode != "" {
+		warnings = append(warnings, fmt.Sprintf("%s%s has no effect without %s, %s or %s; ignoring",
+			nginxIngressAnnotationPrefix, limitStatusCodeKey, limitRPSKey, limitRPMKey, limitConnectionsKey))
 	}
 	if rateAfter := positive(limitRateAfterKey, limits.rateAfter); rateAfter > 0 {
 		location = append(location, fmt.Sprintf("limit_rate_after %dk;", rateAfter))
@@ -164,4 +180,18 @@ func isIPOrCIDR(value string) bool {
 		return err == nil
 	}
 	return net.ParseIP(value) != nil
+}
+
+// limitStatusLines returns the directives setting the status of requests rejected by limit_req and
+// limit_conn to raw, which NGINX accepts from 400 to 599.
+func limitStatusLines(raw string) (lines []string, warning string) {
+	if raw == "" {
+		return nil, ""
+	}
+	code, err := strconv.Atoi(raw)
+	if err != nil || code < http.StatusBadRequest || code > 599 {
+		return nil, fmt.Sprintf("%s%s %q is not a status code from 400 to 599; rejected requests get 503",
+			nginxIngressAnnotationPrefix, limitStatusCodeKey, raw)
+	}
+	return []string{fmt.Sprintf("limit_req_status %d;", code), fmt.Sprintf("limit_conn_status %d;", code)}, ""
 }
