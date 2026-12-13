@@ -739,12 +739,13 @@ func (t *Translator) buildHTTPRouteRules(
 	logger logr.Logger,
 ) []gatewayv1.HTTPRouteRule {
 	var rules []gatewayv1.HTTPRouteRule
+	regex := usesRegexPaths(ingress)
 	for _, rule := range ingress.Spec.Rules {
 		if rule.HTTP == nil {
 			continue
 		}
 		for _, path := range rule.HTTP.Paths {
-			match, hasPath := buildPathMatch(path, ingress, logger)
+			match, hasPath := buildPathMatch(path, regex, ingress, logger)
 			primaryRef, hasBackend := backendRefFromPath(path)
 			if entry, hasCanary := canaryEntries[path.Path]; hasCanary && hasBackend {
 				rules = append(rules, buildCanaryRules(match, hasPath, primaryRef, entry, filters)...)
@@ -756,30 +757,25 @@ func (t *Translator) buildHTTPRouteRules(
 	return rules
 }
 
-// buildPathMatch builds the path match for an Ingress path. The second return value is
-// false when the path has no value (matches every request).
+// buildPathMatch builds the path match for an Ingress path (see pathMatchType; regex tells that
+// the Ingress uses regex paths). The second return value is false when the path has no value
+// (matches every request).
 func buildPathMatch(
 	path networkingv1.HTTPIngressPath,
+	regex bool,
 	ingress *networkingv1.Ingress,
 	logger logr.Logger,
 ) (gatewayv1.HTTPRouteMatch, bool) {
 	if path.Path == "" {
 		return gatewayv1.HTTPRouteMatch{}, false
 	}
-	pathMatchType := gatewayv1.PathMatchPathPrefix
-	if path.PathType != nil {
-		switch *path.PathType {
-		case networkingv1.PathTypeExact:
-			pathMatchType = gatewayv1.PathMatchExact
-		case networkingv1.PathTypeImplementationSpecific:
-			logger.Info("Converting PathType ImplementationSpecific to PathPrefix",
-				"ingress", ingress.Name,
-				"namespace", ingress.Namespace,
-				"path", path.Path)
-			pathMatchType = gatewayv1.PathMatchPathPrefix
-		case networkingv1.PathTypePrefix:
-			pathMatchType = gatewayv1.PathMatchPathPrefix
-		}
+	pathMatchType := pathMatchType(path, regex)
+	if pathMatchType == gatewayv1.PathMatchPathPrefix && path.PathType != nil &&
+		*path.PathType == networkingv1.PathTypeImplementationSpecific {
+		logger.Info("Converting PathType ImplementationSpecific to PathPrefix",
+			"ingress", ingress.Name,
+			"namespace", ingress.Namespace,
+			"path", path.Path)
 	}
 	value := path.Path
 	return gatewayv1.HTTPRouteMatch{

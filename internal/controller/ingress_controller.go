@@ -538,7 +538,7 @@ func (r *IngressReconciler) translateIngressRoutes(
 		// Apply extension refs (snippets, auth, headers)
 		r.applyHTTPRouteExtensionRefs(ctx, ingress, httpRoute)
 		applyWildcardSectionNames(httpRoute, r.WildcardListeners)
-		routes = append(routes, r.httpListenerRoutes(ingress, trans, httpRoute)...)
+		routes = append(routes, r.withForwardedProtoFilter(ctx, ingress, r.httpListenerRoutes(ingress, trans, httpRoute))...)
 	}
 	return routes, unresolvedPorts
 }

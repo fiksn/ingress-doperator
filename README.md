@@ -535,6 +535,24 @@ reject the whole Gateway's configuration. Without the resolver (the default `ski
 with a variable host, quotes or `;`, the annotations are ignored with a `SnippetAnnotationWarning`
 event.
 
+### Regular expression paths (`use-regex`)
+
+When ingress-nginx serves an Ingress's paths as regular expressions (with `use-regex: "true"`,
+or with a `rewrite-target` that differs from one of its paths), its paths become Gateway API
+`RegularExpression` matches. NGINX Gateway Fabric renders them as `location ~ ^<path>`, anchored
+at the start like ingress-nginx's `location ~* "^<path>"`, and orders them longest first, so
+`/api/v3/companies/(.*)/view-file/` is chosen over `/api/` as with ingress-nginx. Differences:
+
+- matching is case-sensitive (ingress-nginx uses `~*`): NGINX Gateway Fabric only accepts
+  regular expressions starting with `/`, so `(?i)` cannot be prepended;
+- paths NGINX Gateway Fabric does not accept as regular expressions (not starting with `/`,
+  containing whitespace, `{`, `}` or `;`, e.g. `/v[0-9]{2}/`, or not valid RE2) stay prefixes,
+  with an `UnsupportedAnnotation` warning event;
+- ingress-nginx also treats the paths of every other Ingress for the same host as regular
+  expressions; here only the Ingress's own paths are;
+- `rewrite-target` capture references (`$1`, `$2`) are not taken from the path's regular
+  expression.
+
 ### Basic authentication (`auth-type: basic`)
 
 `nginx.ingress.kubernetes.io/auth-type: basic` with `auth-secret` and the optional `auth-realm`
@@ -1160,11 +1178,22 @@ the redirect loops. With `--http-redirect-trust-forwarded-proto` (Helm:
 `operator.httpRedirectTrustForwardedProto`), every Ingress whose hostnames are redirected also
 gets an HTTPRoute `<route>-http-forwarded` on the `http` listener for those hostnames:
 
-- its rules are the HTTPS route's rules (paths, backends, filters, snippets) with the header match
-  `X-Forwarded-Proto: https` added, and they set `X-Forwarded-Proto: https` towards the backend,
-  which NGINX Gateway Fabric would otherwise replace with `http`;
-- a last rule redirects every other request on those hostnames to HTTPS, as before;
+- its rules are the HTTPS route's rules (paths, backends, filters, snippets) with the same path-only
+  matches, so every path keeps a single NGINX location with all of the Ingress's snippets (e.g.
+  `client_max_body_size`); header matches, or two rules for one path, make NGINX Gateway Fabric
+  route through a match location without them;
+- every rule first references the generated SnippetsFilter `automatic-<ingress>-forwarded-proto`,
+  which redirects requests without `X-Forwarded-Proto: https` to HTTPS
+  (`if ($http_x_forwarded_proto != "https") { return 301 https://$host$request_uri; }`), and sets
+  `X-Forwarded-Proto: https` towards the backend, which NGINX Gateway Fabric would otherwise replace
+  with `http`;
+- when no rule covers every path (no `/` prefix), a last rule redirects the other paths of the
+  hostnames to HTTPS, as the redirect route did before;
 - the `force-ssl-redirect` snippet also accepts the header.
+
+When that SnippetsFilter cannot be applied (no SnippetsFilter CRD, or one of that name the
+operator does not manage), the route is not created and the Ingress gets a
+`ForwardedProtoRouteSkipped` warning; its hostnames keep being redirected.
 
 Any client that reaches port 80 directly can send the header and is then served over plain HTTP
 instead of redirected, so only enable it when port 80 is reachable through the proxy only.

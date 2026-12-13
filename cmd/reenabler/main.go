@@ -377,6 +377,10 @@ func processIngress(
 			utils.SnippetsFilterCRDName, utils.AutomaticSnippetsFilterName(ingress.Name)); err != nil {
 			return err
 		}
+		if err := removeAutomaticFilter(ctx, cli, ingress, utils.SnippetsFilterKind,
+			utils.SnippetsFilterCRDName, utils.ForwardedProtoSnippetsFilterName(ingress.Name)); err != nil {
+			return err
+		}
 		if err := removeAutomaticFilter(ctx, cli, ingress, utils.AuthenticationFilterKind,
 			utils.AuthenticationFilterCRDName, utils.BasicAuthFilterName(ingress.Name)); err != nil {
 			return err

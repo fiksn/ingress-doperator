@@ -59,6 +59,14 @@ const (
 	schemeHTTP                   = "http"
 	schemeHTTPS                  = "https"
 	nginxInternalDirective       = "internal;"
+	// SnippetsFilter spec.snippets entry keys.
+	snippetContextKey = "context"
+	snippetValueKey   = "value"
+	// subrequestBodySizeDirective lifts the body size limit in the internal locations of auth and
+	// mirror subrequests. Subrequests carry the main request's Content-Length, and NGINX checks it
+	// against each location they enter: with the 1m default an auth subrequest for a larger upload
+	// fails, which auth_request turns into a 500, although the app location allows the size.
+	subrequestBodySizeDirective = "client_max_body_size 0;"
 )
 
 const (
@@ -924,8 +932,8 @@ func appendSnippet(snippets []map[string]interface{}, nginxContext string, lines
 		return snippets
 	}
 	return append(snippets, map[string]interface{}{
-		"context": nginxContext,
-		"value":   strings.Join(lines, "\n"),
+		snippetContextKey: nginxContext,
+		snippetValueKey:   strings.Join(lines, "\n"),
 	})
 }
 
@@ -1200,6 +1208,7 @@ func buildAuthLocationBlock(
 ) (block string, httpLines, warnings []string) {
 	lines := []string{
 		nginxInternalDirective,
+		subrequestBodySizeDirective,
 		"proxy_pass_request_body off;",
 		"proxy_set_header Content-Length \"\";",
 		"proxy_set_header X-Original-URL $scheme://$http_host$request_uri;",
@@ -1391,6 +1400,21 @@ func AutomaticSnippetsFilterName(ingressName string) string {
 	return truncateK8sName(fmt.Sprintf("automatic-%s-annotations", ingressName))
 }
 
+// ForwardedProtoSnippetsFilterName returns the name of the SnippetsFilter that redirects the plain
+// HTTP requests a proxy did not mark as HTTPS on an Ingress's port 80 forwarded-proto routes.
+func ForwardedProtoSnippetsFilterName(ingressName string) string {
+	return truncateK8sName(fmt.Sprintf("automatic-%s-forwarded-proto", ingressName))
+}
+
+// ForwardedProtoRedirectSnippets returns the snippets of that SnippetsFilter: requests without
+// "X-Forwarded-Proto: https" are redirected to HTTPS, as on every other plain HTTP route.
+func ForwardedProtoRedirectSnippets() []map[string]interface{} {
+	return []map[string]interface{}{{
+		snippetContextKey: "http.server.location",
+		snippetValueKey:   `if ($http_x_forwarded_proto != "https") { return 301 https://$host$request_uri; }`,
+	}}
+}
+
 // truncateK8sName shortens name to the maximum length of a Kubernetes object name.
 func truncateK8sName(name string) string {
 	if len(name) <= maxK8sNameLength {
@@ -1423,7 +1447,12 @@ func EnsureSnippetsFilterForIngress(
 	desired.SetGroupVersionKind(schema.GroupVersionKind{Group: NginxGatewayGroup, Version: version, Kind: SnippetsFilterKind})
 	desired.SetName(filterName)
 	desired.SetNamespace(httpRoute.Namespace)
-	desired.Object["spec"] = map[string]interface{}{"snippets": snippets}
+	// Unstructured content must use []interface{}, or copying the object panics.
+	entries := make([]interface{}, len(snippets))
+	for i, snippet := range snippets {
+		entries[i] = snippet
+	}
+	desired.Object["spec"] = map[string]interface{}{"snippets": entries}
 	return applyManagedResource(ctx, c, scheme, owner, desired, ingressNamespace+"/"+ingressName)
 }
 

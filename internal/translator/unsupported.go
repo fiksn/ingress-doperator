@@ -42,7 +42,7 @@ func UnsupportedAnnotationWarnings(ingress *networkingv1.Ingress) []string {
 			"so the backends receive the original Host header.",
 			UpstreamVhostAnnotation, ingress.Annotations[UpstreamVhostAnnotation]))
 	}
-	return warnings
+	return append(warnings, regexPathWarnings(ingress)...)
 }
 
 func backendProtocolWarning(ingress *networkingv1.Ingress, protocol string) string {

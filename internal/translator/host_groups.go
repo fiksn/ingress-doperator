@@ -46,8 +46,14 @@ func (t *Translator) TranslateToHTTPRoutesWithCanaries(
 	canaries []*networkingv1.Ingress,
 ) []*gatewayv1.HTTPRoute {
 	groups := hostGroups(ingress)
-	if len(groups) <= 1 {
+	switch len(groups) {
+	case 0:
 		return []*gatewayv1.HTTPRoute{t.TranslateToHTTPRouteWithCanaries(ingress, canaries)}
+	case 1:
+		// Hosts with identical paths each list them in the Ingress; the group lists them once, so
+		// the route does not get every rule once per host (duplicate rules for one host and path
+		// make NGINX Gateway Fabric route through a match location without the rule's snippets).
+		return []*gatewayv1.HTTPRoute{t.TranslateToHTTPRouteWithCanaries(groups[0].ingress(ingress), canaries)}
 	}
 	routes := make([]*gatewayv1.HTTPRoute, 0, len(groups))
 	for i, group := range groups {
@@ -84,7 +90,8 @@ func hostGroups(ingress *networkingv1.Ingress) []hostGroup {
 
 	var groups []hostGroup
 	for _, host := range hosts {
-		paths := append(append([]networkingv1.HTTPIngressPath{}, pathsByHost[host]...), shared...)
+		paths := uniquePaths(append(append([]networkingv1.HTTPIngressPath{}, pathsByHost[host]...), shared...),
+			usesRegexPaths(ingress))
 		if i := findHostGroup(groups, paths); i >= 0 {
 			groups[i].hosts = append(groups[i].hosts, host)
 			continue
@@ -130,4 +137,28 @@ func hostGroupRouteName(ingressName, host string) string {
 	sum := sha256.Sum256([]byte(name))
 	suffix := "-" + hex.EncodeToString(sum[:])[:10]
 	return strings.TrimRight(name[:maxObjectNameLength-len(suffix)], "-.") + suffix
+}
+
+// uniquePaths drops the paths that match the same requests as an earlier one, i.e. have the same
+// value and translate to the same match type (see pathMatchType; regex tells that the Ingress uses
+// regex paths, which makes Exact and Prefix paths the same regular expression); the first one wins, as
+// ingress-nginx serves one backend per host and path. An Ingress lists the same path more than
+// once when a host has several rules or paths without a host also apply to it, and NGINX Gateway
+// Fabric routes a host and path with several rules through a match location that does not get
+// the rules' snippets (e.g. client_max_body_size).
+func uniquePaths(paths []networkingv1.HTTPIngressPath, regex bool) []networkingv1.HTTPIngressPath {
+	seen := make(map[string]bool, len(paths))
+	unique := make([]networkingv1.HTTPIngressPath, 0, len(paths))
+	for _, path := range paths {
+		key := string(pathMatchType(path, regex)) + " " + path.Path
+		if path.Path == "" {
+			key = string(gatewayv1.PathMatchPathPrefix) + " /"
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		unique = append(unique, path)
+	}
+	return unique
 }

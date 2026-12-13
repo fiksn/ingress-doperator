@@ -85,6 +85,7 @@ func buildMirrorConfig(mirror mirrorState, dnsResolver bool, id string) (server,
 	targetVar := "$doperator_mirror_" + id
 	lines := []string{
 		nginxInternalDirective,
+		subrequestBodySizeDirective,
 		fmt.Sprintf("set %s %s;", targetVar, target),
 		fmt.Sprintf("proxy_set_header Host %s;", host),
 	}

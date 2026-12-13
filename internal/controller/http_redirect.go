@@ -35,6 +35,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/fiksn/ingress-doperator/internal/translator"
+	"github.com/fiksn/ingress-doperator/internal/utils"
 )
 
 const (
@@ -128,7 +129,8 @@ func (r *IngressReconciler) httpListenerRoutes(
 
 	var routes []*gatewayv1.HTTPRoute
 	if redirected := redirectedHostnames(httpsHosts, httpHosts); r.TrustForwardedProto && len(redirected) > 0 {
-		routes = append(routes, forwardedProtoRoute(httpRoute, redirected))
+		routes = append(routes, forwardedProtoRoute(httpRoute, redirected,
+			utils.ForwardedProtoSnippetsFilterName(ingress.Name)))
 	}
 	if len(httpHosts) > 0 {
 		plain := httpRoute.DeepCopy()

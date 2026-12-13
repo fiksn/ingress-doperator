@@ -17,6 +17,8 @@ limitations under the License.
 package translator
 
 import (
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 func servicePath(path, service string) networkingv1.HTTPIngressPath {
@@ -117,11 +120,11 @@ func TestHostGroups_PathsWithoutHostApplyToEveryHost(t *testing.T) {
 	}
 }
 
-func TestTranslateToHTTPRoutesWithCanaries_SingleGroupIsUnchanged(t *testing.T) {
+func TestTranslateToHTTPRoutesWithCanaries_SingleGroupHasEachPathOnce(t *testing.T) {
 	trans := New(Config{GatewayName: "shared", GatewayNamespace: "gateways"})
 	ingress := groupedIngress(
-		rule("a.example.com", servicePath("/", "web")),
-		rule("b.example.com", servicePath("/", "web")),
+		rule("a.example.com", servicePath("/", "web"), servicePath("/api/", "api")),
+		rule("b.example.com", servicePath("/", "web"), servicePath("/api/", "api")),
 	)
 
 	routes := trans.TranslateToHTTPRoutesWithCanaries(ingress, nil)
@@ -129,8 +132,42 @@ func TestTranslateToHTTPRoutesWithCanaries_SingleGroupIsUnchanged(t *testing.T) 
 	if len(routes) != 1 {
 		t.Fatalf("got %d routes, want 1", len(routes))
 	}
-	if want := trans.TranslateToHTTPRouteWithCanaries(ingress, nil); !equality.Semantic.DeepEqual(routes[0], want) {
-		t.Errorf("single-group route differs from TranslateToHTTPRouteWithCanaries:\n got %+v\nwant %+v",
+	route := routes[0]
+	if route.Name != ingress.Name {
+		t.Errorf("route name = %q, want %q", route.Name, ingress.Name)
+	}
+	hostnames := make([]string, 0, len(route.Spec.Hostnames))
+	for _, hostname := range route.Spec.Hostnames {
+		hostnames = append(hostnames, string(hostname))
+	}
+	if !slices.Equal(hostnames, []string{"a.example.com", "b.example.com"}) {
+		t.Errorf("hostnames = %v, want both hosts", hostnames)
+	}
+	seen := make(map[string]int)
+	for _, rule := range route.Spec.Rules {
+		for _, match := range rule.Matches {
+			seen[string(*match.Path.Type)+" "+*match.Path.Value]++
+		}
+	}
+	if len(seen) != 2 {
+		t.Errorf("paths = %v, want / and /api/", seen)
+	}
+	for path, count := range seen {
+		if count != 1 {
+			t.Errorf("path %s appears in %d rules, want 1", path, count)
+		}
+	}
+}
+
+func TestTranslateToHTTPRoutesWithCanaries_SingleHostIsUnchanged(t *testing.T) {
+	trans := New(Config{GatewayName: "shared", GatewayNamespace: "gateways"})
+	ingress := groupedIngress(rule("a.example.com", servicePath("/", "web"), servicePath("/api/", "api")))
+
+	routes := trans.TranslateToHTTPRoutesWithCanaries(ingress, nil)
+
+	if want := trans.TranslateToHTTPRouteWithCanaries(ingress, nil); len(routes) != 1 ||
+		!equality.Semantic.DeepEqual(routes[0], want) {
+		t.Errorf("single-host route differs from TranslateToHTTPRouteWithCanaries:\n got %+v\nwant %+v",
 			routes[0].Spec, want.Spec)
 	}
 }
@@ -198,5 +235,65 @@ func TestHostGroupRouteName(t *testing.T) {
 	}
 	if name == hostGroupRouteName(long, "api.example.org") {
 		t.Error("truncated names of different hosts must differ")
+	}
+}
+
+func TestTranslateToHTTPRoutesWithCanaries_EachHostHasEachPathOnce(t *testing.T) {
+	exact := networkingv1.PathTypeExact
+	implementationSpecific := networkingv1.PathTypeImplementationSpecific
+	exactPath := servicePath("/x", "exact")
+	exactPath.PathType = &exact
+	looseRoot := servicePath("/", "loose")
+	looseRoot.PathType = &implementationSpecific
+	tests := []struct {
+		name    string
+		ingress *networkingv1.Ingress
+		want    map[string]string // host + " " + path -> backend Service
+	}{
+		{name: "same host in two rules",
+			ingress: groupedIngress(rule("a.example.com", servicePath("/", "first")), rule("a.example.com", servicePath("/", "second"))),
+			want:    map[string]string{"a.example.com /": "first"}},
+		{name: "same path twice in one rule",
+			ingress: groupedIngress(rule("a.example.com", servicePath("/", "first"), servicePath("/", "second"))),
+			want:    map[string]string{"a.example.com /": "first"}},
+		{name: "path without host overlapping a host's path",
+			ingress: groupedIngress(rule("a.example.com", servicePath("/", "host")), rule("", servicePath("/", "shared"))),
+			want:    map[string]string{"a.example.com /": "host"}},
+		{name: "ImplementationSpecific is the same prefix",
+			ingress: groupedIngress(rule("a.example.com", servicePath("/", "prefix"), looseRoot)),
+			want:    map[string]string{"a.example.com /": "prefix"}},
+		{name: "exact and prefix of one path are different",
+			ingress: groupedIngress(rule("a.example.com", servicePath("/x", "prefix"), exactPath)),
+			want:    map[string]string{"a.example.com /x": "prefix", "a.example.com =/x": "exact"}},
+		{name: "one host with an extra path",
+			ingress: groupedIngress(
+				rule("a.example.com", servicePath("/", "web"), servicePath("/extra/", "extra")),
+				rule("b.example.com", servicePath("/", "web"))),
+			want: map[string]string{"a.example.com /": "web", "a.example.com /extra/": "extra", "b.example.com /": "web"}},
+	}
+	trans := New(Config{GatewayName: "shared", GatewayNamespace: "gateways"})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := make(map[string]string)
+			for _, route := range trans.TranslateToHTTPRoutesWithCanaries(tt.ingress, nil) {
+				for _, host := range route.Spec.Hostnames {
+					for _, rule := range route.Spec.Rules {
+						for _, match := range rule.Matches {
+							key := string(host) + " " + *match.Path.Value
+							if *match.Path.Type == gatewayv1.PathMatchExact {
+								key = string(host) + " =" + *match.Path.Value
+							}
+							if _, dup := got[key]; dup {
+								t.Errorf("%s has more than one rule", key)
+							}
+							got[key] = string(rule.BackendRefs[0].Name)
+						}
+					}
+				}
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("rules = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

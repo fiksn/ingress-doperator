@@ -381,3 +381,30 @@ func TestRateLimit_StatusCode(t *testing.T) {
 		})
 	}
 }
+
+// Subrequests carry the main request's Content-Length, which NGINX checks against the limit of
+// every location they enter; the internal auth and mirror locations must not reject large uploads
+// the app location allows.
+func TestSubrequestLocationsHaveNoBodySizeLimit(t *testing.T) {
+	annotations := map[string]string{
+		authPrefix + "auth-url":        "https://auth.example.com/oauth2/auth",
+		authPrefix + "mirror-target":   "https://mirror.example.com$request_uri",
+		authPrefix + "proxy-body-size": "1024m",
+	}
+	snippets, _, _ := BuildNginxIngressSnippets(annotations, AuthInputs{Identifier: "team-app", DNSResolver: true}, nil)
+	server := snippetValue(snippets, "http.server")
+
+	for _, location := range []string{"location = /_doperator_auth_team_app {", "location = /_doperator_mirror_team_app {"} {
+		start := strings.Index(server, location)
+		if start < 0 {
+			t.Fatalf("server snippet has no %q:\n%s", location, server)
+		}
+		block := server[start : start+strings.Index(server[start:], "\n}")]
+		if !strings.Contains(block, "client_max_body_size 0;") {
+			t.Errorf("%s does not lift the body size limit:\n%s", location, block)
+		}
+	}
+	if !strings.Contains(snippetValue(snippets, "http.server.location"), "client_max_body_size 1024m;") {
+		t.Error("app location lost its client_max_body_size")
+	}
+}

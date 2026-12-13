@@ -17,11 +17,18 @@ limitations under the License.
 package controller
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"strings"
 
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	"github.com/fiksn/ingress-doperator/internal/utils"
 )
 
 const (
@@ -39,11 +46,18 @@ const (
 // from Cloudflare's Flexible SSL mode, which proxies HTTPS requests to the origin over HTTP.
 // Redirecting those requests would send the client back to the proxy over HTTPS in a loop.
 //
-// Every rule of httpRoute is kept with that header added to its matches, and the header is set
-// to https towards the backend, as NGINX Gateway Fabric would otherwise pass "http" (the scheme it
-// received). A last rule redirects every other request to HTTPS, so the hostnames keep being
-// redirected without the header whichever port 80 routes NGINX Gateway Fabric consults.
-func forwardedProtoRoute(httpRoute *gatewayv1.HTTPRoute, hostnames []gatewayv1.Hostname) *gatewayv1.HTTPRoute {
+// The rules are those of httpRoute with the same path-only matches: NGINX Gateway Fabric gives a
+// path with header matches, or with several rules, a match location without the rules' snippets
+// (e.g. client_max_body_size). The SnippetsFilter filterName, first in every rule, redirects the
+// requests without the header to HTTPS instead, and the header is set to https towards the
+// backend, as NGINX Gateway Fabric would otherwise pass "http" (the scheme it received). When no
+// rule covers every path, a last rule redirects the other paths of the hostnames to HTTPS, which
+// the port 80 redirect route no longer does for them.
+func forwardedProtoRoute(
+	httpRoute *gatewayv1.HTTPRoute,
+	hostnames []gatewayv1.Hostname,
+	filterName string,
+) *gatewayv1.HTTPRoute {
 	route := httpRoute.DeepCopy()
 	route.Name += forwardedProtoRouteSuffix
 	route.Spec.Hostnames = hostnames
@@ -51,36 +65,60 @@ func forwardedProtoRoute(httpRoute *gatewayv1.HTTPRoute, hostnames []gatewayv1.H
 	parent.SectionName = ptr.To(gatewayv1.SectionName(httpListenerName))
 	route.Spec.ParentRefs = []gatewayv1.ParentReference{parent}
 
-	header := gatewayv1.HTTPHeaderMatch{
-		Type:  ptr.To(gatewayv1.HeaderMatchExact),
-		Name:  forwardedProtoHeader,
-		Value: forwardedProtoHTTPS,
+	redirectFilter := gatewayv1.HTTPRouteFilter{
+		Type: gatewayv1.HTTPRouteFilterExtensionRef,
+		ExtensionRef: &gatewayv1.LocalObjectReference{
+			Group: utils.NginxGatewayGroup,
+			Kind:  utils.SnippetsFilterKind,
+			Name:  gatewayv1.ObjectName(filterName),
+		},
 	}
+	coversEveryPath := false
 	for i := range route.Spec.Rules {
 		rule := &route.Spec.Rules[i]
-		if len(rule.Matches) == 0 {
-			rule.Matches = []gatewayv1.HTTPRouteMatch{{Path: &gatewayv1.HTTPPathMatch{
-				Type: ptr.To(gatewayv1.PathMatchPathPrefix), Value: ptr.To("/"),
-			}}}
-		}
-		for j := range rule.Matches {
-			rule.Matches[j].Headers = append(rule.Matches[j].Headers, header)
-		}
+		coversEveryPath = coversEveryPath || matchesEveryPath(*rule)
 		setForwardedProtoHTTPS(rule)
+		rule.Filters = append([]gatewayv1.HTTPRouteFilter{redirectFilter}, rule.Filters...)
 	}
-	route.Spec.Rules = append(route.Spec.Rules, gatewayv1.HTTPRouteRule{
-		Matches: []gatewayv1.HTTPRouteMatch{{Path: &gatewayv1.HTTPPathMatch{
-			Type: ptr.To(gatewayv1.PathMatchPathPrefix), Value: ptr.To("/"),
-		}}},
-		Filters: []gatewayv1.HTTPRouteFilter{{
-			Type: gatewayv1.HTTPRouteFilterRequestRedirect,
-			RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{
-				Scheme:     ptr.To(forwardedProtoHTTPS),
-				StatusCode: ptr.To(http.StatusMovedPermanently),
-			},
-		}},
-	})
+	if !coversEveryPath {
+		route.Spec.Rules = append(route.Spec.Rules, gatewayv1.HTTPRouteRule{
+			Matches: []gatewayv1.HTTPRouteMatch{{Path: &gatewayv1.HTTPPathMatch{
+				Type: ptr.To(gatewayv1.PathMatchPathPrefix), Value: ptr.To("/"),
+			}}},
+			Filters: []gatewayv1.HTTPRouteFilter{{
+				Type: gatewayv1.HTTPRouteFilterRequestRedirect,
+				RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{
+					Scheme:     ptr.To(forwardedProtoHTTPS),
+					StatusCode: ptr.To(http.StatusMovedPermanently),
+				},
+			}},
+		})
+	}
 	return route
+}
+
+// matchesEveryPath reports whether the rule matches every request path: it has no matches (Gateway
+// API then matches the prefix "/") or a path-only match for the prefix "/" or the regular
+// expression "/" (NGINX Gateway Fabric anchors it at the start, so it matches every path).
+func matchesEveryPath(rule gatewayv1.HTTPRouteRule) bool {
+	if len(rule.Matches) == 0 {
+		return true
+	}
+	for _, match := range rule.Matches {
+		path := match.Path
+		if len(match.Headers) > 0 || len(match.QueryParams) > 0 || match.Method != nil {
+			continue
+		}
+		if path == nil || path.Value == nil {
+			return true
+		}
+		everyPathType := path.Type == nil || *path.Type == gatewayv1.PathMatchPathPrefix ||
+			*path.Type == gatewayv1.PathMatchRegularExpression
+		if *path.Value == "/" && everyPathType {
+			return true
+		}
+	}
+	return false
 }
 
 // setForwardedProtoHTTPS makes the rule send "X-Forwarded-Proto: https" to its backends, merged
@@ -121,4 +159,60 @@ func withoutHeaderName(names []string) []string {
 		}
 	}
 	return kept
+}
+
+// withForwardedProtoFilter creates or updates the SnippetsFilter the Ingress's forwarded-proto
+// routes reference. When it cannot be applied (no SnippetsFilter CRD, a SnippetsFilter of that name
+// ingress-doperator does not manage, an API error), those routes are dropped with a warning: their
+// redirected hostnames keep being redirected by the port 80 redirect route, while a route
+// referencing a missing SnippetsFilter would fail its requests.
+func (r *IngressReconciler) withForwardedProtoFilter(
+	ctx context.Context,
+	ingress *networkingv1.Ingress,
+	routes []*gatewayv1.HTTPRoute,
+) []*gatewayv1.HTTPRoute {
+	kept := make([]*gatewayv1.HTTPRoute, 0, len(routes))
+	ready, ensured := false, false
+	for _, route := range routes {
+		if !strings.HasSuffix(route.Name, forwardedProtoRouteSuffix) {
+			kept = append(kept, route)
+			continue
+		}
+		if !ensured {
+			ready = r.ensureForwardedProtoFilter(ctx, ingress, route.Namespace)
+			ensured = true
+		}
+		if ready {
+			kept = append(kept, route)
+		}
+	}
+	return kept
+}
+
+func (r *IngressReconciler) ensureForwardedProtoFilter(
+	ctx context.Context,
+	ingress *networkingv1.Ingress,
+	namespace string,
+) bool {
+	filterName := utils.ForwardedProtoSnippetsFilterName(ingress.Name)
+	var owner client.Object = ingress
+	if r.IngressPostProcessingMode == IngressPostProcessingModeRemove {
+		owner = nil
+	}
+	target := &gatewayv1.HTTPRoute{}
+	target.Namespace = namespace
+	ready, err := utils.EnsureSnippetsFilterForIngress(ctx, r.Client, r.Scheme, target, owner,
+		ingress.Namespace, ingress.Name, filterName, utils.ForwardedProtoRedirectSnippets())
+	if err == nil && ready {
+		return true
+	}
+	reason := fmt.Sprintf("SnippetsFilter %s/%s could not be applied", namespace, filterName)
+	if err != nil {
+		reason += ": " + err.Error()
+	}
+	log.FromContext(ctx).Info("Not serving X-Forwarded-Proto: https requests on port 80",
+		"namespace", ingress.Namespace, "name", ingress.Name, "reason", reason)
+	r.recordWarning(ingress, "ForwardedProtoRouteSkipped", "plain HTTP requests marked as HTTPS by a proxy "+
+		"keep being redirected to HTTPS: "+reason)
+	return false
 }
