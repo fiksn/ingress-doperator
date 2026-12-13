@@ -142,6 +142,7 @@ type IngressReconciler struct {
 	WildcardListeners                []WildcardListener
 	HTTPRedirect                     bool // catch-all port 80 listener redirecting to HTTPS
 	TrustForwardedProto              bool // serve redirected hosts on port 80 to X-Forwarded-Proto: https requests
+	KeepEmptyGateways                bool // keep managed Gateways without HTTPRoutes (--keep-empty-gateways)
 	AllowExternalNameServices        bool // translate Ingresses with ExternalName backends (--external-name-services=allow)
 	EnableDeletion                   bool
 	HostnameRewriteFrom              string
@@ -829,6 +830,7 @@ func (r *IngressReconciler) newGatewayListenerReconciler() *HTTPRouteReconciler 
 		HTTPRedirect:                     r.HTTPRedirect,
 		ListenerTLSOptions:               r.ListenerTLSOptions,
 		ListenerTLSOptionsByClass:        r.ListenerTLSOptionsByClass,
+		KeepEmptyGateways:                r.KeepEmptyGateways,
 	}
 }
 

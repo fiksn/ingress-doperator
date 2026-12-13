@@ -888,6 +888,8 @@ The operator accepts the following command-line flags:
 --http-redirect                               Add a catch-all port 80 listener redirecting HTTP to HTTPS; hosts
                                               served over plain HTTP by ingress-nginx are served on it
                                               (default: false)
+--keep-empty-gateways                         Keep managed Gateways no HTTPRoute uses anymore instead of deleting
+                                              them, so their load balancer and address stay (default: false)
 --http-redirect-trust-forwarded-proto         With --http-redirect, serve plain HTTP requests carrying
                                               'X-Forwarded-Proto: https' instead of redirecting them
                                               (default: false)
@@ -1163,7 +1165,8 @@ serve port 80:
   go into a second HTTPRoute `<ingress>-http` attached to the `http` listener; a route with a
   hostname takes precedence over the redirect route, which has none. The `http` listener only
   allows the Gateway namespace and the namespaces of those routes.
-- A Gateway left with only the `http` listener and no HTTPRoutes is deleted.
+- A Gateway left with only the `http` listener and no HTTPRoutes is deleted, unless
+  `--keep-empty-gateways` is set.
 - An existing listener named `http` of another shape, or an HTTPRoute `<gateway>-https-redirect`
   the operator did not create, is left alone.
 - Turning `--http-redirect` off again leaves the `http` listener and redirect routes in place;

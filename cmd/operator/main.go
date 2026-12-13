@@ -188,6 +188,7 @@ func main() {
 		WildcardListeners:                cfg.ParsedWildcardListeners,
 		HTTPRedirect:                     cfg.HTTPRedirect,
 		TrustForwardedProto:              cfg.HTTPRedirectTrustForwardedProto,
+		KeepEmptyGateways:                cfg.KeepEmptyGateways,
 		EnableDeletion:                   cfg.EnableDeletion,
 		HostnameRewriteFrom:              cfg.HostnameRewriteFrom,
 		HostnameRewriteTo:                cfg.HostnameRewriteTo,
@@ -242,6 +243,7 @@ func main() {
 		IngressClassEmpty:                cfg.IngressClassEmpty,
 		WildcardListeners:                cfg.ParsedWildcardListeners,
 		HTTPRedirect:                     cfg.HTTPRedirect,
+		KeepEmptyGateways:                cfg.KeepEmptyGateways,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "HTTPRoute")
 		os.Exit(1)
@@ -372,6 +374,7 @@ type operatorConfig struct {
 	WildcardListeners               string
 	HTTPRedirect                    bool
 	HTTPRedirectTrustForwardedProto bool
+	KeepEmptyGateways               bool
 	GatewayAnnotationFilters        string
 	HTTPRouteAnnotationFilters      string
 	EnableDeletion                  bool
@@ -473,6 +476,9 @@ func parseOperatorConfig() (operatorConfig, zap.Options, error) {
 		"If true (with --http-redirect), plain HTTP requests carrying 'X-Forwarded-Proto: https' are served "+
 			"instead of redirected, e.g. from Cloudflare's Flexible SSL mode. Any client reaching port 80 can "+
 			"send the header, so only use it when port 80 is reachable through such a proxy only")
+	flag.BoolVar(&cfg.KeepEmptyGateways, "keep-empty-gateways", false,
+		"If true, managed Gateways no HTTPRoute uses anymore are kept instead of deleted, so their load "+
+			"balancer and its address stay (Gateway API requires a listener, so their last listener stays too)")
 	flag.BoolVar(&cfg.EnableDeletion, "enable-deletion", false,
 		"If true, delete HTTPRoute when Ingress is deleted (a managed Gateway is deleted once no routes remain)")
 	flag.StringVar(&cfg.HostnameRewriteFrom, "hostname-rewrite-from", "",

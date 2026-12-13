@@ -68,6 +68,9 @@ type HTTPRouteReconciler struct {
 	WildcardListeners []WildcardListener
 	// HTTPRedirect adds a catch-all port 80 listener redirecting to HTTPS (--http-redirect)
 	HTTPRedirect bool
+	// KeepEmptyGateways keeps managed Gateways that no HTTPRoute uses anymore instead of deleting
+	// them, so their load balancer and its address stay (--keep-empty-gateways)
+	KeepEmptyGateways bool
 	// ListenerTLSOptions are set as tls.options on every HTTPS listener ingress-doperator manages
 	// (--gateway-listener-tls-options)
 	ListenerTLSOptions map[string]string
@@ -451,6 +454,11 @@ func (r *HTTPRouteReconciler) handleGatewayWithoutListeners(
 			"routes", routeCount)
 		return false, nil
 	}
+	if r.KeepEmptyGateways {
+		// Gateway API requires a listener, so its last ones stay until an HTTPRoute needs it again.
+		logger.Info("Keeping Gateway with no remaining HTTPRoutes unchanged (--keep-empty-gateways)")
+		return false, nil
+	}
 	logger.Info("Deleting Gateway with no remaining HTTPRoutes")
 	if err := r.Delete(ctx, gateway); err != nil {
 		return false, client.IgnoreNotFound(err)
@@ -571,7 +579,7 @@ func (r *HTTPRouteReconciler) reconcileGatewayListeners(
 		if r.applyConfiguredGatewayAnnotations(gateway, source) {
 			updated = true
 		}
-		if len(routes) == 0 && onlyHTTPListener(gateway) {
+		if len(routes) == 0 && onlyHTTPListener(gateway) && !r.KeepEmptyGateways {
 			return r.handleGatewayWithoutListeners(ctx, gateway, 0)
 		}
 		if len(gateway.Spec.Listeners) == 0 {

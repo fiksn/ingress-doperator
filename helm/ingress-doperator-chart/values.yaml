@@ -100,6 +100,10 @@ operator:
   # can send that header, so only enable it when port 80 is reachable through such a proxy only.
   httpRedirectTrustForwardedProto: false
 
+  # If true, managed Gateways no HTTPRoute uses anymore are kept instead of deleted, so their load
+  # balancer and its address stay (their last listener stays too, as Gateway API requires one)
+  keepEmptyGateways: false
+
   # If true, delete HTTPRoute and Gateway when Ingress is deleted
   enableDeletion: false
 
