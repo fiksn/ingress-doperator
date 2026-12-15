@@ -101,10 +101,11 @@ The following table lists the configurable parameters of the ingress-doperator c
 | `operator.ingressClassFilter` | Comma-separated glob patterns to filter ingress classes | `"*"` |
 | `operator.ingressClassIgnoreFilter` | Comma-separated glob patterns for ingress classes to ignore | `""` |
 | `operator.ingressClassEmpty` | Value used when an Ingress has no class set | `"none"` |
-| `operator.oneGatewayPerIngress` | Comma-separated `namespace/name` globs of Ingresses that get a dedicated Gateway (`true` = all) | `""` |
 | `operator.wildcardListeners` | Comma-separated `*.<domain>=<namespace>/<secret>` entries; matching hostnames share one wildcard listener | `""` |
 | `operator.httpRedirect` | Add a port 80 listener redirecting HTTP to HTTPS; HTTP-only hosts are served on it | `false` |
-| `operator.keepEmptyGateways` | Keep managed Gateways no HTTPRoute uses anymore instead of deleting them (keeps the load balancer address) | `false` |
+| `operator.gatewayGroups` | One Gateway per label/annotation value (or per Ingress with `groupBy: ingress`) for matching Ingresses (`name`, `ingresses`, `groupBy`, optional `nginxProxy`, optional `keepGateways`, optional `gatewayAnnotations` and `infrastructureAnnotations` with `${value}`/`${gateway}` placeholders) | `[]` |
+| `operator.nginxProxyByClass` | NginxProxy per ingress class for the shared Gateways and their shards (`pattern:nginxProxy;...`) | `""` |
+| `operator.keepSharedGateways` | Keep the shared Gateways (per ingress class, and their shards) once no HTTPRoute uses them (keeps the load balancer address) | `false` |
 | `operator.httpRedirectTrustForwardedProto` | With `httpRedirect`: serve plain HTTP requests carrying `X-Forwarded-Proto: https` instead of redirecting them (proxy in front only) | `false` |
 | `operator.gatewaySharding` | Spill shared Gateways over to `<name>-2`, `<name>-3`, ... at the 64-listener limit | `false` |
 | `operator.externalNameServices` | `allow` once NGINX Gateway Fabric's `NginxProxy` has a DNS resolver: translates `ExternalName` backends and `mirror-target`; `skip` leaves both out with warnings | `"skip"` |
@@ -171,17 +172,28 @@ helm install ingress-doperator ./helm/ingress-doperator \
   --set operator.metricsSecure=false
 ```
 
-### One Gateway Per Ingress
+### Gateway Groups
 
-Give selected Ingresses their own Gateway (named `<namespace>-<name>-<hash>`); the rest
-share a Gateway per ingress class. Commas must be escaped for `--set`:
+Give matching Ingresses their own Gateways instead of the shared Gateway of their ingress class:
+one per value of a label (e.g. one per Helm release), or one per Ingress:
 
-```bash
-helm install ingress-doperator ./helm/ingress-doperator \
-  --set 'operator.oneGatewayPerIngress=prod/api-*\,*/public-*'
+```yaml
+operator:
+  gatewayGroups:
+    - name: review
+      ingresses: ["review-apps/*"]
+      groupBy: label:app.kubernetes.io/instance
+      nginxProxy: review-nginx-proxy     # optional, must exist in the Gateway namespace
+      gatewayAnnotations:                # optional; ${value} = group value as DNS label
+        external-dns.kubernetes.io/target: ${value}.review.example.com
+      infrastructureAnnotations:         # optional; NGF copies them to the NGINX Service
+        external-dns.kubernetes.io/hostname: ${value}.review.example.com
+        external-dns.kubernetes.io/ttl: "15"
+    - name: dedicated
+      ingresses: ["prod/api-*"]
+      groupBy: ingress
+      keepGateways: true                 # keep these Gateways when no HTTPRoute uses them
 ```
-
-Use `--set operator.oneGatewayPerIngress=true` to give every Ingress its own Gateway.
 
 ## RBAC
 

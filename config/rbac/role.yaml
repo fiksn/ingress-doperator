@@ -140,3 +140,9 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - gateway.nginx.org
+  resources:
+  - nginxproxies
+  verbs:
+  - get

@@ -65,19 +65,19 @@ func TestRegexPaths(t *testing.T) {
 		want        map[string]string
 	}{
 		{name: "without use-regex paths stay literal",
-			paths: []networkingv1.HTTPIngressPath{servicePath("/api/v3/companies/(.*)/view-file/", "download")},
-			want:  map[string]string{prefix + " /api/v3/companies/(.*)/view-file/": "download"}},
-		{name: "use-regex: the download paths of envelopes-main",
+			paths: []networkingv1.HTTPIngressPath{servicePath("/api/v1/accounts/(.*)/files/", "download")},
+			want:  map[string]string{prefix + " /api/v1/accounts/(.*)/files/": "download"}},
+		{name: "use-regex: regex paths take precedence over a shorter prefix",
 			annotations: map[string]string{UseRegexAnnotation: "true"},
 			paths: []networkingv1.HTTPIngressPath{
-				servicePath("/api/v3/companies/(.*)/view-file/", "download"),
-				servicePath("/api/v3/companies/(.*)/envelopes/(.*)/", "download"),
+				servicePath("/api/v1/accounts/(.*)/files/", "download"),
+				servicePath("/api/v1/accounts/(.*)/reports/(.*)/", "download"),
 				servicePath("/api/", "core"),
 				exactServicePath("/health", "core"),
 			},
 			want: map[string]string{
-				regex + " /api/v3/companies/(.*)/view-file/":      "download",
-				regex + " /api/v3/companies/(.*)/envelopes/(.*)/": "download",
+				regex + " /api/v1/accounts/(.*)/files/":        "download",
+				regex + " /api/v1/accounts/(.*)/reports/(.*)/": "download",
 				regex + " /api/":   "core",
 				regex + " /health": "core",
 			}},

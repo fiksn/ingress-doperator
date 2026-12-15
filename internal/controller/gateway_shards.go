@@ -248,16 +248,14 @@ func (r *IngressReconciler) gatewayShardFor(
 // applyGatewaySharding attaches the Ingress's HTTPRoutes to one shard of the shared Gateway
 // gatewayName when --gateway-sharding is on and returns the Gateway they attach to. Only the
 // hostnames of HTTPS routes need listeners of their own; plain HTTP routes share the catch-all
-// port 80 listener. Dedicated Gateways (--one-gateway-per-ingress) are never sharded.
+// port 80 listener. Group Gateways (--gateway-group) are sharded the same way: their shards
+// <group Gateway>-<N> carry the group and its NginxProxy too.
 func (r *IngressReconciler) applyGatewaySharding(
 	ctx context.Context,
 	ingress *networkingv1.Ingress,
 	gatewayName string,
 	httpRoutes []*gatewayv1.HTTPRoute,
 ) (string, error) {
-	if r.wantsDedicatedGateway(ingress) {
-		return gatewayName, nil
-	}
 	if pinned, ok := r.pinnedGatewayShard(ingress, gatewayName); ok {
 		for _, httpRoute := range httpRoutes {
 			setParentGateway(httpRoute, pinned)

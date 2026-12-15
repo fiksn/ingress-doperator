@@ -46,17 +46,27 @@ spec:
             - --ingress-class-ignore={{ .Values.operator.ingressClassIgnoreFilter }}
             {{- end }}
             - --ingress-class-empty={{ .Values.operator.ingressClassEmpty }}
-            {{- with .Values.operator.oneGatewayPerIngress }}
-            - {{ printf "--one-gateway-per-ingress=%v" . | quote }}
-            {{- end }}
             {{- with .Values.operator.wildcardListeners }}
             - {{ printf "--wildcard-listeners=%s" . | quote }}
             {{- end }}
             {{- if .Values.operator.httpRedirect }}
             - --http-redirect=true
             {{- end }}
-            {{- if .Values.operator.keepEmptyGateways }}
-            - --keep-empty-gateways=true
+            {{- range .Values.operator.gatewayGroups }}
+            {{- $group := .name }}
+            - {{ printf "--gateway-group=%s;%s;%s;%s;%s" .name (join "," .ingresses) .groupBy (.nginxProxy | default "") (ternary "keep" "" (.keepGateways | default false)) | quote }}
+            {{- with .gatewayAnnotations }}
+            - {{ printf "--gateway-group-annotations=%s=%s" $group (toJson .) | quote }}
+            {{- end }}
+            {{- with .infrastructureAnnotations }}
+            - {{ printf "--gateway-group-infrastructure-annotations=%s=%s" $group (toJson .) | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.operator.nginxProxyByClass }}
+            - {{ printf "--nginx-proxy-by-class=%s" . | quote }}
+            {{- end }}
+            {{- if .Values.operator.keepSharedGateways }}
+            - --keep-shared-gateways=true
             {{- end }}
             {{- if .Values.operator.httpRedirectTrustForwardedProto }}
             - --http-redirect-trust-forwarded-proto=true

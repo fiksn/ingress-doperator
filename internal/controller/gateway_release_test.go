@@ -19,8 +19,6 @@ package controller
 import (
 	"context"
 	"errors"
-	"reflect"
-	"strings"
 	"testing"
 
 	networkingv1 "k8s.io/api/networking/v1"
@@ -28,7 +26,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -38,114 +35,6 @@ import (
 	"github.com/fiksn/ingress-doperator/internal/translator"
 	"github.com/fiksn/ingress-doperator/internal/utils"
 )
-
-func TestParseOneGatewayPerIngress(t *testing.T) {
-	tests := []struct {
-		value   string
-		want    []string
-		wantErr bool
-	}{
-		{value: "", want: nil},
-		{value: "  ", want: nil},
-		{value: "false", want: nil},
-		{value: "true", want: []string{"*/*"}},
-		{value: "TRUE", want: []string{"*/*"}},
-		{value: "prod/api-*, */public", want: []string{"prod/api-*", "*/public"}},
-		{value: "prod/a,prod/a,", want: []string{"prod/a"}},
-		{value: "prod", wantErr: true},
-		{value: "*", wantErr: true},
-		{value: "a/b/c", wantErr: true},
-		{value: "prod/[x", wantErr: true},
-	}
-	for _, tt := range tests {
-		got, err := ParseOneGatewayPerIngress(tt.value)
-		if tt.wantErr {
-			if err == nil {
-				t.Errorf("ParseOneGatewayPerIngress(%q) = %v, want error", tt.value, got)
-			}
-			continue
-		}
-		if err != nil {
-			t.Errorf("ParseOneGatewayPerIngress(%q) unexpected error: %v", tt.value, err)
-			continue
-		}
-		if !reflect.DeepEqual(got, tt.want) {
-			t.Errorf("ParseOneGatewayPerIngress(%q) = %v, want %v", tt.value, got, tt.want)
-		}
-	}
-}
-
-func TestGatewayNameFor(t *testing.T) {
-	ingress := func(namespace, name, class string) *networkingv1.Ingress {
-		ing := &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
-		if class != "" {
-			ing.Spec.IngressClassName = ptr.To(class)
-		}
-		return ing
-	}
-	tests := []struct {
-		name     string
-		patterns []string
-		ingress  *networkingv1.Ingress
-		want     string
-	}{
-		{"no patterns uses class", nil, ingress("prod", "api", "nginx"), "nginx"},
-		{"no patterns and no class uses shared name", nil, ingress("prod", "api", ""), "shared"},
-		{"match all", []string{"*/*"}, ingress("prod", "api", "nginx"), dedicatedGatewayName("prod", "api")},
-		{"name glob matches", []string{"prod/api-*"}, ingress("prod", "api-v2", "nginx"), dedicatedGatewayName("prod", "api-v2")},
-		{"other namespace does not match", []string{"prod/api-*"}, ingress("dev", "api-v2", "nginx"), "nginx"},
-		{"star does not cross slash", []string{"prod*"}, ingress("prod", "api", "nginx"), "nginx"},
-		{"any pattern may match", []string{"x/y", "*/api"}, ingress("dev", "api", "nginx"), dedicatedGatewayName("dev", "api")},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			r := &IngressReconciler{GatewayName: "shared", OneGatewayPerIngress: tt.patterns}
-			if got := r.gatewayNameFor(tt.ingress); got != tt.want {
-				t.Errorf("gatewayNameFor() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestDedicatedGatewayName(t *testing.T) {
-	long := strings.Repeat("n", 253)
-	tests := []struct {
-		name           string
-		namespace      string
-		ingress        string
-		readablePrefix string
-		wantTruncation bool
-	}{
-		{"short", "prod", "api", "prod-api-", false},
-		{"dots replaced", "prod", "api.v2", "prod-api-v2-", false},
-		{"max lengths", strings.Repeat("s", 63), long, strings.Repeat("s", 54), true},
-		{"truncation trims trailing dash", strings.Repeat("s", 53), long, strings.Repeat("s", 53) + "-", true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := dedicatedGatewayName(tt.namespace, tt.ingress)
-			if errs := validation.IsDNS1123Label(got); len(errs) > 0 {
-				t.Errorf("dedicatedGatewayName() = %q is not a DNS label: %v", got, errs)
-			}
-			if !strings.HasPrefix(got, tt.readablePrefix) {
-				t.Errorf("dedicatedGatewayName() = %q, want prefix %q", got, tt.readablePrefix)
-			}
-			if strings.Contains(got, "--") {
-				t.Errorf("dedicatedGatewayName() = %q contains a double dash", got)
-			}
-			if got != dedicatedGatewayName(tt.namespace, tt.ingress) {
-				t.Error("dedicatedGatewayName() must be deterministic")
-			}
-		})
-	}
-
-	if dedicatedGatewayName("a-b", "c") == dedicatedGatewayName("a", "b-c") {
-		t.Error("a-b/c and a/b-c must get different Gateway names")
-	}
-	if dedicatedGatewayName("ns", long+"x") == dedicatedGatewayName("ns", long+"y") {
-		t.Error("names differing only past the truncation point must get different Gateway names")
-	}
-}
 
 const testGatewayNamespace = "gateways"
 

@@ -129,20 +129,23 @@ const selfDeletedIngressTTL = 10 * time.Minute
 
 type IngressReconciler struct {
 	client.Client
-	APIReader                        client.Reader
-	Scheme                           *runtime.Scheme
-	Recorder                         events.EventRecorder
-	GatewayNamespace                 string
-	GatewayName                      string
-	GatewayClassName                 string
-	WatchNamespaces                  []string // empty means all namespaces
-	IgnoreNamespaces                 []string // never translated, even when watched
-	OneGatewayPerIngress             []string // namespace/name globs selecting dedicated Gateways
-	GatewaySharding                  bool     // spread shared Gateways over <name>, <name>-2, ...
-	WildcardListeners                []WildcardListener
-	HTTPRedirect                     bool // catch-all port 80 listener redirecting to HTTPS
-	TrustForwardedProto              bool // serve redirected hosts on port 80 to X-Forwarded-Proto: https requests
-	KeepEmptyGateways                bool // keep managed Gateways without HTTPRoutes (--keep-empty-gateways)
+	APIReader           client.Reader
+	Scheme              *runtime.Scheme
+	Recorder            events.EventRecorder
+	GatewayNamespace    string
+	GatewayName         string
+	GatewayClassName    string
+	WatchNamespaces     []string // empty means all namespaces
+	IgnoreNamespaces    []string // never translated, even when watched
+	GatewaySharding     bool     // spread shared Gateways over <name>, <name>-2, ...
+	WildcardListeners   []WildcardListener
+	HTTPRedirect        bool // catch-all port 80 listener redirecting to HTTPS
+	TrustForwardedProto bool // serve redirected hosts on port 80 to X-Forwarded-Proto: https requests
+	KeepSharedGateways  bool // keep shared Gateways without HTTPRoutes (--keep-shared-gateways)
+	// GatewayGroups give the Ingresses matching a group one Gateway per label/annotation value (--gateway-group)
+	GatewayGroups []GatewayGroup
+	// NginxProxyByClass: see HTTPRouteReconciler (--nginx-proxy-by-class)
+	NginxProxyByClass                []translator.IngressClassAnnotationsRule
 	AllowExternalNameServices        bool // translate Ingresses with ExternalName backends (--external-name-services=allow)
 	EnableDeletion                   bool
 	HostnameRewriteFrom              string
@@ -357,13 +360,13 @@ func (r *IngressReconciler) reconcileIngressToHTTPRoute(
 	// Get translator
 	trans := r.getTranslator()
 
-	gatewayName := r.gatewayNameFor(ingress)
-
 	// Canary Ingresses do not produce their own HTTPRoute; their backend is folded
 	// into the primary Ingress's HTTPRoute. Reconcile the primary sibling instead.
 	if translator.IsCanary(ingress) {
 		return r.reconcileCanaryPrimaries(ctx, ingress)
 	}
+
+	gatewayName, groupRetry := r.resolveGatewayName(ctx, ingress)
 
 	// Override gateway name in translator config
 	transConfig := trans.Config
@@ -485,6 +488,9 @@ func (r *IngressReconciler) reconcileIngressToHTTPRoute(
 	}
 
 	r.recordNormal(ingress, "ReconcileSuccess", "Ingress reconciled to HTTPRoute successfully")
+	if groupRetry {
+		return ctrl.Result{RequeueAfter: gatewayGroupRetryInterval}, nil
+	}
 	return ctrl.Result{}, nil
 }
 
@@ -830,7 +836,9 @@ func (r *IngressReconciler) newGatewayListenerReconciler() *HTTPRouteReconciler 
 		HTTPRedirect:                     r.HTTPRedirect,
 		ListenerTLSOptions:               r.ListenerTLSOptions,
 		ListenerTLSOptionsByClass:        r.ListenerTLSOptionsByClass,
-		KeepEmptyGateways:                r.KeepEmptyGateways,
+		KeepSharedGateways:               r.KeepSharedGateways,
+		GatewayGroups:                    r.GatewayGroups,
+		NginxProxyByClass:                r.NginxProxyByClass,
 	}
 }
 
@@ -847,7 +855,7 @@ func (r *IngressReconciler) writeGatewayListeners(
 	logger := log.FromContext(ctx)
 	listenerReconciler := r.newGatewayListenerReconciler()
 
-	updated := listenerReconciler.applyConfiguredGatewayAnnotations(gateway, ingress)
+	updated := listenerReconciler.applyConfiguredGatewayAnnotations(ctx, gateway, ingress)
 	var dropped []string
 	for _, route := range httpRoutes {
 		routeUpdated, routeDropped := listenerReconciler.updateGatewayListeners(ctx, gateway, route, ingress)
@@ -904,7 +912,7 @@ func (r *IngressReconciler) ensureGatewayForListenerUpdate(
 			return nil, false, false, err
 		}
 		// Return a new Gateway object without creating it yet
-		gateway = r.newGatewayListenerReconciler().createInitialGateway(gatewayName, ingress)
+		gateway = r.newGatewayListenerReconciler().createInitialGateway(ctx, gatewayName, ingress)
 		return gateway, true, false, nil
 	}
 

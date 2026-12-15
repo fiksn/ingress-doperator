@@ -68,9 +68,15 @@ type HTTPRouteReconciler struct {
 	WildcardListeners []WildcardListener
 	// HTTPRedirect adds a catch-all port 80 listener redirecting to HTTPS (--http-redirect)
 	HTTPRedirect bool
-	// KeepEmptyGateways keeps managed Gateways that no HTTPRoute uses anymore instead of deleting
-	// them, so their load balancer and its address stay (--keep-empty-gateways)
-	KeepEmptyGateways bool
+	// KeepSharedGateways keeps the shared Gateways (per class, and their shards) instead of deleting
+	// them once no HTTPRoute uses them, so their load balancer and its address stay
+	// (--keep-shared-gateways); group Gateways follow their group's KeepGateways
+	KeepSharedGateways bool
+	// GatewayGroups mark their Gateways and set their NginxProxy parameters (--gateway-group)
+	GatewayGroups []GatewayGroup
+	// NginxProxyByClass gives shared Gateways (and their shards) the NginxProxy of their Ingresses'
+	// class as parameters (--nginx-proxy-by-class)
+	NginxProxyByClass []translator.IngressClassAnnotationsRule
 	// ListenerTLSOptions are set as tls.options on every HTTPS listener ingress-doperator manages
 	// (--gateway-listener-tls-options)
 	ListenerTLSOptions map[string]string
@@ -277,7 +283,7 @@ func (r *HTTPRouteReconciler) handleHTTPRouteCreateOrUpdate(ctx context.Context,
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			gatewayExists = false
-			gateway = r.createInitialGateway(gatewayName, ingress)
+			gateway = r.createInitialGateway(ctx, gatewayName, ingress)
 		} else {
 			logger.Error(err, "unable to fetch Gateway")
 			return ctrl.Result{}, err
@@ -308,7 +314,7 @@ func (r *HTTPRouteReconciler) handleHTTPRouteCreateOrUpdate(ctx context.Context,
 
 	// Merge this HTTPRoute into existing Gateway listeners (no removals here)
 	updated, _ := r.updateGatewayListeners(ctx, gateway, httpRoute, ingress)
-	if r.applyConfiguredGatewayAnnotations(gateway, ingress) {
+	if r.applyConfiguredGatewayAnnotations(ctx, gateway, ingress) {
 		updated = true
 	}
 
@@ -397,7 +403,7 @@ func (r *HTTPRouteReconciler) disableExternalDNSIfCutOver(
 }
 
 // releasePreviousGateway cleans up the Gateway this HTTPRoute was attached to before its parentRef
-// changed (e.g. its Ingress moved between a shared and a dedicated Gateway), then records the
+// changed (e.g. its Ingress moved between a shared and a group Gateway), then records the
 // current Gateway in ListenerGatewayAnnotation. The annotation is only advanced after cleanup
 // succeeds, so a failed cleanup is retried on the next reconcile.
 func (r *HTTPRouteReconciler) releasePreviousGateway(
@@ -454,9 +460,9 @@ func (r *HTTPRouteReconciler) handleGatewayWithoutListeners(
 			"routes", routeCount)
 		return false, nil
 	}
-	if r.KeepEmptyGateways {
+	if keepsWhenEmpty(gateway, r.GatewayGroups, r.KeepSharedGateways) {
 		// Gateway API requires a listener, so its last ones stay until an HTTPRoute needs it again.
-		logger.Info("Keeping Gateway with no remaining HTTPRoutes unchanged (--keep-empty-gateways)")
+		logger.Info("Keeping Gateway with no remaining HTTPRoutes unchanged (kept by configuration)")
 		return false, nil
 	}
 	logger.Info("Deleting Gateway with no remaining HTTPRoutes")
@@ -576,10 +582,11 @@ func (r *HTTPRouteReconciler) reconcileGatewayListeners(
 		if r.applyDesiredListeners(gateway, desiredState, desiredTLS, tlsUnknown, logger) {
 			updated = true
 		}
-		if r.applyConfiguredGatewayAnnotations(gateway, source) {
+		if r.applyConfiguredGatewayAnnotations(ctx, gateway, source) {
 			updated = true
 		}
-		if len(routes) == 0 && onlyHTTPListener(gateway) && !r.KeepEmptyGateways {
+		if len(routes) == 0 && onlyHTTPListener(gateway) &&
+			!keepsWhenEmpty(gateway, r.GatewayGroups, r.KeepSharedGateways) {
 			return r.handleGatewayWithoutListeners(ctx, gateway, 0)
 		}
 		if len(gateway.Spec.Listeners) == 0 {
@@ -1500,6 +1507,7 @@ func (r *HTTPRouteReconciler) validateIngressForHTTPRoute(ingress *networkingv1.
 // createInitialGateway creates a minimal Gateway resource carrying the configured annotations.
 // ingress selects the --annotations-by-class rules and may be nil.
 func (r *HTTPRouteReconciler) createInitialGateway(
+	ctx context.Context,
 	gatewayName string,
 	ingress *networkingv1.Ingress,
 ) *gatewayv1.Gateway {
@@ -1521,21 +1529,29 @@ func (r *HTTPRouteReconciler) createInitialGateway(
 			Listeners:        []gatewayv1.Listener{}, // Empty, will be populated by reconciler
 		},
 	}
-	r.applyConfiguredGatewayAnnotations(gateway, ingress)
+	r.applyConfiguredGatewayAnnotations(ctx, gateway, ingress)
 	return gateway
 }
 
 // applyConfiguredGatewayAnnotations sets DefaultGatewayAnnotations on the Gateway metadata, and
 // GatewayInfrastructureAnnotations plus the --annotations-by-class rules matching the class of
 // ingress on spec.infrastructure. Existing values for the same keys are overwritten; other
-// annotations are left untouched. A nil ingress skips the class rules. Returns true if the
-// Gateway changed.
+// annotations are left untouched. On a group Gateway, the group's annotations replace those for the
+// same keys. A nil ingress skips the class rules. Returns true if the Gateway changed.
 func (r *HTTPRouteReconciler) applyConfiguredGatewayAnnotations(
+	ctx context.Context,
 	gateway *gatewayv1.Gateway,
 	ingress *networkingv1.Ingress,
 ) bool {
 	changed := false
+	var groupAnnotations, groupInfrastructureAnnotations map[string]string
+	if group, ok := isGroupGatewayOf(r.GatewayGroups, ingress, gateway.Name); ok {
+		groupAnnotations, groupInfrastructureAnnotations = group.GatewayAnnotations, group.InfrastructureAnnotations
+	}
 	for key, value := range r.DefaultGatewayAnnotations {
+		if _, byGroup := groupAnnotations[key]; byGroup {
+			continue
+		}
 		if current, ok := gateway.Annotations[key]; ok && current == value {
 			continue
 		}
@@ -1547,6 +1563,9 @@ func (r *HTTPRouteReconciler) applyConfiguredGatewayAnnotations(
 	}
 
 	for key, value := range r.desiredInfrastructureAnnotations(ingress) {
+		if _, byGroup := groupInfrastructureAnnotations[key]; byGroup {
+			continue
+		}
 		annotationKey := gatewayv1.AnnotationKey(key)
 		annotationValue := gatewayv1.AnnotationValue(value)
 		if gateway.Spec.Infrastructure == nil {
@@ -1560,6 +1579,9 @@ func (r *HTTPRouteReconciler) applyConfiguredGatewayAnnotations(
 			infra.Annotations = make(map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue)
 		}
 		infra.Annotations[annotationKey] = annotationValue
+		changed = true
+	}
+	if r.applyGatewayParameters(ctx, gateway, ingress) {
 		changed = true
 	}
 	return changed
@@ -1588,7 +1610,8 @@ func (r *HTTPRouteReconciler) firstSourceIngress(
 	ctx context.Context,
 	routes []gatewayv1.HTTPRoute,
 ) *networkingv1.Ingress {
-	if len(r.InfrastructureAnnotationsByClass) == 0 && len(r.ListenerTLSOptionsByClass) == 0 {
+	if len(r.InfrastructureAnnotationsByClass) == 0 && len(r.ListenerTLSOptionsByClass) == 0 &&
+		len(r.GatewayGroups) == 0 && len(r.NginxProxyByClass) == 0 {
 		return nil
 	}
 	for i := range routes {

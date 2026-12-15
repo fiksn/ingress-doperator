@@ -5,7 +5,7 @@ replicaCount: 1
 image:
   repository: fiksn/ingress-doperator
   pullPolicy: IfNotPresent
-  tag: v0.1.12
+  tag: v0.1.13
 
 imagePullSecrets: []
 nameOverride: ""
@@ -71,11 +71,6 @@ operator:
   # Ingress class empty value (used when no class set)
   ingressClassEmpty: "none"
 
-  # Comma-separated namespace/name glob patterns of Ingresses that get a dedicated
-  # Gateway named <namespace>-<name>-<hash> (e.g. "prod/api-*,*/public-*"). true selects all
-  # Ingresses ("*/*"); empty or false keeps every Ingress on a shared Gateway.
-  oneGatewayPerIngress: ""
-
   # If true, a shared Gateway at the Gateway API limit of 64 listeners spills over to
   # <name>-2, <name>-3, ... Each extra Gateway gets its own load balancer.
   gatewaySharding: false
@@ -100,9 +95,42 @@ operator:
   # can send that header, so only enable it when port 80 is reachable through such a proxy only.
   httpRedirectTrustForwardedProto: false
 
-  # If true, managed Gateways no HTTPRoute uses anymore are kept instead of deleted, so their load
-  # balancer and its address stay (their last listener stays too, as Gateway API requires one)
-  keepEmptyGateways: false
+  # One Gateway per label/annotation value for the Ingresses matching a group, across namespaces,
+  # named <name>-<value>-<hash>, or one per Ingress with groupBy: ingress; with nginxProxy (an
+  # NginxProxy in the Gateway namespace, which must exist) the Gateways use it as parameters.
+  # A group's Gateways are deleted once no HTTPRoute uses them, unless keepGateways is true.
+  # The first matching group wins. Example:
+  # gatewayGroups:
+  #   - name: review
+  #     ingresses: ["review-apps/*", "preview/*"]
+  #     groupBy: label:app.kubernetes.io/instance
+  #     nginxProxy: review-nginx-proxy
+  #     # Optional, both: annotations of the group's Gateways (metadata) and their
+  #     # spec.infrastructure.annotations (set by NGINX Gateway Fabric on the NGINX Service). In values,
+  #     # ${value} is the group value as a DNS label (lowercased, other characters than letters and
+  #     # digits replaced by "-"; a newer value giving the same label as an existing Gateway's gets no
+  #     # group Gateway) and ${gateway} the Gateway's name.
+  #     gatewayAnnotations:
+  #       external-dns.kubernetes.io/target: ${value}.review.example.com
+  #     infrastructureAnnotations:
+  #       external-dns.kubernetes.io/hostname: ${value}.review.example.com
+  #       external-dns.kubernetes.io/ttl: "15"
+  #   - name: dedicated
+  #     ingresses: ["prod/api-*"]
+  #     groupBy: ingress
+  #     keepGateways: true      # keep this group's Gateways when no HTTPRoute uses them (default false)
+  gatewayGroups: []
+
+  # NginxProxy per ingress class for the shared Gateways (and their shards), as
+  # "ingressClassPattern:nginxProxy;..." with the pattern syntax of annotationsByClass. The NginxProxy
+  # (in the Gateway namespace) is merged over the GatewayClass one and only referenced once it exists.
+  # e.g. "*private*:private-nginx-proxy"
+  nginxProxyByClass: ""
+
+  # If true, the shared Gateways (per ingress class, and their shards) are kept instead of deleted once
+  # no HTTPRoute uses them, so their load balancer and its address stay (their last listener stays too,
+  # as Gateway API requires one). Group Gateways follow their group's keepGateways.
+  keepSharedGateways: false
 
   # If true, delete HTTPRoute and Gateway when Ingress is deleted
   enableDeletion: false

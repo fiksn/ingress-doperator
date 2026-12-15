@@ -150,22 +150,17 @@ func TestApplyGatewaySharding(t *testing.T) {
 	tests := []struct {
 		name     string
 		sharding bool
-		dedicate bool
 		objs     []client.Object
 		want     string
 	}{
-		{"sharding off keeps base", false, false, []client.Object{base}, "nginx"},
-		{"full base spills over", true, false, []client.Object{base}, "nginx-2"},
-		{"dedicated Gateway is not sharded", true, true, []client.Object{base}, "nginx"},
-		{"existing route keeps its shard", true, false, []client.Object{base, otherShard, existing}, "nginx-2"},
+		{"sharding off keeps base", false, []client.Object{base}, "nginx"},
+		{"full base spills over", true, []client.Object{base}, "nginx-2"},
+		{"existing route keeps its shard", true, []client.Object{base, otherShard, existing}, "nginx-2"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newShardingReconciler(t, tt.objs...)
 			r.GatewaySharding = tt.sharding
-			if tt.dedicate {
-				r.OneGatewayPerIngress = []string{"app/web"}
-			}
 			route := testRoute("web", "nginx", "", "web.example.com")
 
 			got, err := r.applyGatewaySharding(context.Background(), ingress, "nginx", []*gatewayv1.HTTPRoute{route})

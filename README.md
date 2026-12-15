@@ -46,8 +46,8 @@ annotation on it.
 
 However this tool is primarily meant for `ingress-nginx` audience and comes with a few opinionated (but sane) defaults.
 
-For instance operator enables a "shared mode" (except for Ingresses you select with
-`--one-gateway-per-ingress`) which means you do not need a new `Gateway` for
+For instance operator enables a "shared mode" (except for Ingresses you put into a
+`--gateway-group`) which means you do not need a new `Gateway` for
 each `Ingress` but can aggregate multiple vhosts in one thereby save cluster
 resources. This way you just get one (or if you change the `NginxProxy` resource
 as described in [Multiple replicas](#multiple-replicas), also more) Nginx
@@ -174,7 +174,7 @@ spec:
     spec:
       containers:
       - name: webhook
-        image: fiksn/ingress-doperator-webhook:v0.1.12
+        image: fiksn/ingress-doperator-webhook:v0.1.13
         imagePullPolicy: Always
         command:
           - /webhook
@@ -428,7 +428,7 @@ This sets only the `Host` header. TLS to the backend is configured separately, s
 
 For an Ingress with `nginx.ingress.kubernetes.io/backend-protocol: HTTPS` the operator generates a
 `BackendTLSPolicy` for each backend Service, named `ingress-doperator-<service>` in the Service's
-namespace. It attaches to the Service, so it applies whichever Gateway (shared, shard or dedicated)
+namespace. It attaches to the Service, so it applies whichever Gateway (shared, shard or group)
 routes to it:
 
 ```yaml
@@ -876,8 +876,6 @@ The operator accepts the following command-line flags:
                                               (default: "")
 --ingress-class-empty string                  Value to use when an Ingress has no class set
                                               (default: "none")
---one-gateway-per-ingress[=patterns]          Comma-separated namespace/name glob patterns of Ingresses that
-                                              get a dedicated Gateway named <namespace>-<name>-<hash>.
                                               Without a value (or =true) all Ingresses match ('*/*').
                                               (default: "" - all Ingresses use shared Gateways)
 --gateway-sharding                            Spill shared Gateways over to <name>-2, <name>-3, ... when they
@@ -888,8 +886,19 @@ The operator accepts the following command-line flags:
 --http-redirect                               Add a catch-all port 80 listener redirecting HTTP to HTTPS; hosts
                                               served over plain HTTP by ingress-nginx are served on it
                                               (default: false)
---keep-empty-gateways                         Keep managed Gateways no HTTPRoute uses anymore instead of deleting
-                                              them, so their load balancer and address stay (default: false)
+--gateway-group value                         Repeatable '<name>;<namespace/name>,...;label:<key>|annotation:<key>|
+                                              ingress[;<NginxProxy>[;keep]]': one Gateway per label/annotation
+                                              value (or per Ingress) of matching Ingresses
+--gateway-group-annotations value             Repeatable '<group>={"key":"value",...}': annotations of that
+                                              group's Gateways (placeholders ${value} and ${gateway})
+--gateway-group-infrastructure-annotations value
+                                              Repeatable '<group>={"key":"value",...}': spec.infrastructure.
+                                              annotations of that group's Gateways (same placeholders)
+--nginx-proxy-by-class string                 Semicolon-separated ingressClassPattern:nginxProxy entries; the shared
+                                              Gateways (and shards) of matching classes use that NginxProxy
+--keep-shared-gateways                        Keep the shared Gateways (per ingress class, and their shards) once
+                                              no HTTPRoute uses them, so their load balancer and address stay
+                                              (default: false; group Gateways follow their group's keep field)
 --http-redirect-trust-forwarded-proto         With --http-redirect, serve plain HTTP requests carrying
                                               'X-Forwarded-Proto: https' instead of redirecting them
                                               (default: false)
@@ -977,34 +986,97 @@ Multiple Ingresses share Gateways based on their `ingressClassName` (or annotati
 - If no IngressClass is specified, uses the `--gateway-name` value
 - Example: All Ingresses with `ingressClassName: nginx` → Gateway named `nginx`
 
-### Mode 2: Dedicated Gateways for Selected Ingresses
+### Mode 2: Gateway Groups
 
-Ingresses matching `--one-gateway-per-ingress` get their own Gateway; all others
-keep using the shared Gateways from Mode 1:
+`--gateway-group` (repeatable; Helm `operator.gatewayGroups`) gives the Ingresses matching
+`namespace/name` patterns (globs; `*` does not match across the `/`) Gateways of their own instead of
+the shared Gateway of their class: one per value of a label or annotation, e.g. one per review
+environment identified by its Helm release label, or one per Ingress (`groupBy: ingress`):
 
-```bash
-# Only these Ingresses get a dedicated Gateway
-./bin/operator --one-gateway-per-ingress='prod/payments,*/public-*'
-
-# Every Ingress gets a dedicated Gateway (same as '*/*')
-./bin/operator --one-gateway-per-ingress
+```yaml
+operator:
+  gatewayGroups:
+    - name: review
+      ingresses: ["review-apps/*", "preview/*"]
+      groupBy: label:app.kubernetes.io/instance     # or annotation:<key>
+      nginxProxy: review-nginx-proxy               # optional
+      gatewayAnnotations:                          # optional
+        external-dns.kubernetes.io/target: ${value}.review.example.com
+      infrastructureAnnotations:                   # optional
+        external-dns.kubernetes.io/hostname: ${value}.review.example.com
+        external-dns.kubernetes.io/ttl: "15"
+    - name: dedicated
+      ingresses: ["prod/api-*"]
+      groupBy: ingress                             # one Gateway per Ingress
+      keepGateways: true                           # keep them when no HTTPRoute uses them
 ```
 
-**Behaviour:**
-- Patterns are `namespace/name` globs (`*`, `?`, `[...]`); `*` does not match across the `/`
-- A matching Ingress gets a Gateway named `<namespace>-<name>-<hash>`, where `<hash>` is the
-  first 8 hex characters of the SHA-256 of `<namespace>/<name>`. The hash keeps names unique
-  (`a-b/c` and `a/b-c` differ); dots become `-` and the readable part is truncated so the
-  name fits in 63 characters. IngressClass is ignored for these Ingresses. The HTTPRoute's
-  `parentRefs` shows the exact name.
-- Gateway is created in `--gateway-namespace`, HTTPRoute in the Ingress namespace
-- The value must be attached with `=`; `--one-gateway-per-ingress prod/*` is rejected
+(rendered as `--gateway-group='review;review-apps/*,preview/*;label:app.kubernetes.io/instance;review-nginx-proxy;'`
+and `--gateway-group='dedicated;prod/api-*;ingress;;keep'`; the annotations as
+`--gateway-group-annotations='review={"external-dns.kubernetes.io/target":"${value}.review.example.com"}'` and
+`--gateway-group-infrastructure-annotations='review={...}'`)
 
-**Changing the selection:** when an Ingress moves between a shared and a dedicated
-Gateway, its HTTPRoute is re-parented and the listeners it used are removed from the
-previous Gateway. A managed Gateway left without any listeners is deleted. The Gateway an
-HTTPRoute's listeners live on is tracked in the
-`ingress-doperator.fiction.si/listener-gateway` annotation.
+- All Ingresses of a group with the same value share the Gateway `<group>-<value>-<hash>` (at most
+  63 characters; the value of `groupBy: ingress` is `<namespace>/<name>`), across the group's
+  namespaces; the first group whose patterns match an Ingress wins. The HTTPRoute's `parentRefs`
+  shows the exact name.
+- With `nginxProxy`, the Gateways reference that NginxProxy (in the Gateway namespace) in
+  `spec.infrastructure.parametersRef`. NGINX Gateway Fabric merges it over the GatewayClass's
+  NginxProxy, so it only needs the differences, e.g. a ClusterIP Service and one replica:
+
+  ```yaml
+  apiVersion: gateway.nginx.org/v1alpha2
+  kind: NginxProxy
+  metadata:
+    name: review-nginx-proxy
+    namespace: nginx-gateway
+  spec:
+    kubernetes:
+      service:
+        type: ClusterIP
+      deployment:
+        replicas: 1
+        autoscaling:
+          enable: false
+          maxReplicas: 1        # required by the CRD even when disabled
+        podDisruptionBudget:
+          minAvailable: 0       # a minAvailable of 1 inherited for a single replica blocks node drains
+  ```
+
+- The NginxProxy must exist: without it, NGINX Gateway Fabric would provision the Gateway with the
+  GatewayClass's parameters (e.g. a load balancer). Until it exists, the group's Ingresses stay on
+  their class's Gateway with a `GatewayGroupNginxProxyMissing` warning and are checked again every
+  minute. The operator needs `get` on `nginxproxies` (included in the chart and kustomize RBAC).
+- An Ingress matching a group without the label or annotation stays on its class's Gateway with a
+  `GatewayGroupValueMissing` warning.
+- `gatewayAnnotations` are set on the group's Gateways, `infrastructureAnnotations` in their
+  `spec.infrastructure.annotations`, which NGINX Gateway Fabric copies to the NGINX Service and
+  Deployment (e.g. for external-dns on a ClusterIP Service). Both are optional. Only the configured keys
+  are managed and they replace `--gateway-annotations`, `--gateway-infrastructure-annotations` and
+  `--annotations-by-class` values for the same keys; other annotations are left alone.
+  In values:
+  - `${value}` is the group value as a DNS label: lowercased, other characters than letters and
+    digits replaced by `-` (release `Feature_X` gives `feature-x.review.example.com`). Shards of a
+    group Gateway share it.
+  - `${gateway}` is the Gateway's own name, unique per value and per shard.
+
+  Two values can give the same `${value}` (`feature.x` and `feature-x`), so their Gateways would
+  claim the same DNS name. When a group uses `${value}`, the Gateway that exists first keeps it: the
+  Ingresses of the other value stay on their class's Gateway with a `GatewayGroupValueCollision`
+  warning and are checked again every minute. The original value is stored in the
+  `ingress-doperator.fiction.si/gateway-group-value` annotation of each group Gateway.
+- With `--gateway-sharding`, a full group Gateway spills over to `<group Gateway>-2`, `-3`, … like a
+  shared Gateway; the shards carry the group and its NginxProxy too. (Group Gateway names leave room
+  for that suffix.) Group Gateways are deleted once no HTTPRoute uses them, unless their
+  group has `keepGateways: true`; a Gateway whose group is no longer configured is deleted too.
+  The shared Gateways (per class, and their shards) are kept instead with `--keep-shared-gateways`
+  (Helm `operator.keepSharedGateways`).
+- When an Ingress moves between a shared and a group Gateway (e.g. after changing the groups), its
+  HTTPRoute is re-parented and the listeners it used are removed from the previous Gateway. The
+  Gateway an HTTPRoute's listeners live on is tracked in the
+  `ingress-doperator.fiction.si/listener-gateway` annotation.
+- With a ClusterIP Service, the Gateway's address is its cluster IP, which external-dns publishes
+  for the hostnames like any other Gateway address.
 
 ### Listener Limit and Gateway Sharding
 
@@ -1014,7 +1086,7 @@ every listener they need. If it cannot, the HTTPRoutes are not created or update
 keep working as they are), the Ingress gets a `GatewayListenerLimit` warning event listing the
 hostnames without room, and it is retried every 30 seconds.
 
-With `--gateway-sharding`, shared Gateways spill over instead:
+With `--gateway-sharding`, shared (and group) Gateways spill over instead:
 
 ```bash
 ./bin/operator --gateway-sharding
@@ -1031,7 +1103,8 @@ With `--gateway-sharding`, shared Gateways spill over instead:
 - Each shard is a separate Gateway with its own load balancer and address. An HTTPRoute that
   moves to another shard changes the address its hostnames resolve to.
 - Gateways named like a shard but not managed by ingress-doperator are skipped.
-- Dedicated Gateways (`--one-gateway-per-ingress`) are not sharded.
+- Group Gateways (`--gateway-group`) are sharded the same way, with `<group Gateway>-<N>` shards that
+  carry the group and its NginxProxy.
 
 **Moving an Ingress to a shard manually:** annotate it with the Gateway to use, which must be the
 Ingress's own shared Gateway or one of its shards (it is created if it does not exist yet). This
@@ -1041,12 +1114,36 @@ is ignored with a `GatewayShardIgnored` warning:
 ```yaml
 metadata:
   annotations:
-    ingress-doperator.fiction.si/gateway-shard: traefik-public-2
+    ingress-doperator.fiction.si/gateway-shard: public-2
 ```
 
 The hostnames then move to that Gateway and its load balancer address. The
 `ingress-doperator.fiction.si/listener-gateway` annotation on HTTPRoutes is internal bookkeeping;
 changing it does not move a route.
+
+### NginxProxy per ingress class
+
+`--nginx-proxy-by-class` (Helm `operator.nginxProxyByClass`) gives the shared Gateways of an
+ingress class, and their shards, an NginxProxy of their own, e.g. a smaller one for private
+Gateways:
+
+```bash
+./bin/operator --nginx-proxy-by-class='*private*:private-nginx-proxy'
+```
+
+- Entries are `ingressClassPattern:nginxProxy`, separated by `;`, with the pattern syntax of
+  `--annotations-by-class` (globs, `!glob` for the classes the glob does not match, `!` alone as the
+  fallback; later rules win).
+- The Gateways reference the NginxProxy (in the Gateway namespace) in
+  `spec.infrastructure.parametersRef`; NGINX Gateway Fabric merges it over the GatewayClass's
+  NginxProxy, so it only needs the differences. A new Gateway gets the reference when it is created.
+- The NginxProxy is only referenced once it exists; until then the Gateway uses the GatewayClass's
+  parameters (it is applied on the next listener reconcile, e.g. on an HTTPRoute change or at
+  operator start). The operator needs `get` on `nginxproxies` (in the chart and kustomize RBAC).
+- Changing the Service type of an existing Gateway this way (e.g. to `ClusterIP`, or between load
+  balancer types) replaces its Service and load balancer, so its address changes.
+- Without the flag, the operator leaves the `parametersRef` of shared Gateways alone. Group Gateways
+  use their group's `nginxProxy` instead.
 
 ### Listener TLS options
 
@@ -1105,7 +1202,7 @@ spec:
 Each copy is named `<template>-<gateway>`, targets only its Gateway and is owned by it, so it
 is deleted with the Gateway. Copies whose template is no longer matched or no longer exists are
 deleted, and a template that is itself a copy is ignored. Removing the flag altogether leaves the
-copies in place; delete them by the `ingress-doperator.fiction.si/gateway` annotation. Shards (`<base>-N`) and dedicated Gateways
+copies in place; delete them by the `ingress-doperator.fiction.si/gateway` annotation. Shards (`<base>-N`) and group Gateways
 match by name like any other Gateway. The operator watches the templates and the copies: a
 created Gateway, an edited or deleted template, and an edited or deleted copy are synced right
 away. Snippets need NGINX Gateway Fabric with snippets enabled. As with any
@@ -1165,8 +1262,8 @@ serve port 80:
   go into a second HTTPRoute `<ingress>-http` attached to the `http` listener; a route with a
   hostname takes precedence over the redirect route, which has none. The `http` listener only
   allows the Gateway namespace and the namespaces of those routes.
-- A Gateway left with only the `http` listener and no HTTPRoutes is deleted, unless
-  `--keep-empty-gateways` is set.
+- A Gateway left with only the `http` listener and no HTTPRoutes is deleted, unless it is kept
+  (`--keep-shared-gateways` for the shared Gateways, `keepGateways` for a group's).
 - An existing listener named `http` of another shape, or an HTTPRoute `<gateway>-https-redirect`
   the operator did not create, is left alone.
 - Turning `--http-redirect` off again leaves the `http` listener and redirect routes in place;
@@ -1415,10 +1512,11 @@ prevent accidental deletion of resources that might be in use.
 When `--enable-deletion=true`:
 - **HTTPRoute Deletion**: Always deleted when the corresponding Ingress is deleted
 - **Gateway Deletion**: when the HTTPRoute is removed, its listeners are removed from
-  the Gateway, and a managed Gateway is deleted once no listeners remain. A dedicated
-  Gateway therefore goes away with its Ingress, unless you added your own listeners to it
-  (see [Adding Your Own Listeners](#adding-your-own-listeners-tcproute-udproute-)); a shared
-  Gateway stays as long as other Ingresses use it.
+  the Gateway, and a managed Gateway is deleted once no listeners remain, unless it is kept
+  (`--keep-shared-gateways` for the shared Gateways, `keepGateways` for a group's). A group
+  Gateway therefore goes away with its last Ingress, unless you added your own listeners to it (see
+  [Adding Your Own Listeners](#adding-your-own-listeners-tcproute-udproute-)); a shared Gateway
+  stays as long as other Ingresses use it.
 - **Finalizers**: When deletion is enabled, a finalizer is added to Ingresses to ensure cleanup happens properly
 
 **Example:**
@@ -1592,7 +1690,7 @@ left uncommitted; commit and tag it yourself.
 **Build and push your image to the location specified by `IMG`:**
 
 ```sh
-make docker-build docker-push IMG=fiksn/ingress-doperator:v0.1.12
+make docker-build docker-push IMG=fiksn/ingress-doperator:v0.1.13
 ```
 
 **NOTE:** This image ought to be published in the personal registry you specified.
@@ -1651,7 +1749,7 @@ Following the options to release and provide this solution to the users.
 1. Build the installer for the image built and published in the registry:
 
 ```sh
-make build-installer IMG=fiksn/ingress-doperator:v0.1.12
+make build-installer IMG=fiksn/ingress-doperator:v0.1.13
 ```
 
 **NOTE:** The makefile target mentioned above generates an 'install.yaml'

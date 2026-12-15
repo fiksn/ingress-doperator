@@ -63,7 +63,7 @@ func TestCreateInitialGateway_SetsConfiguredAnnotations(t *testing.T) {
 		GatewayInfrastructureAnnotations: testInfrastructureAnnotations,
 	}
 
-	gw := r.createInitialGateway("nginx", nil)
+	gw := r.createInitialGateway(context.Background(), "nginx", nil)
 
 	assertConfiguredGatewayAnnotations(t, gw)
 	if gw.Annotations[translator.ManagedByAnnotation] != translator.ManagedByValue {
@@ -72,7 +72,7 @@ func TestCreateInitialGateway_SetsConfiguredAnnotations(t *testing.T) {
 }
 
 func TestCreateInitialGateway_NoConfiguredAnnotations(t *testing.T) {
-	gw := (&HTTPRouteReconciler{}).createInitialGateway("nginx", nil)
+	gw := (&HTTPRouteReconciler{}).createInitialGateway(context.Background(), "nginx", nil)
 
 	if gw.Spec.Infrastructure != nil {
 		t.Errorf("spec.infrastructure = %+v, want nil without infrastructure annotations", gw.Spec.Infrastructure)
@@ -131,10 +131,10 @@ func TestApplyConfiguredGatewayAnnotations_ReportsNoChangeWhenUpToDate(t *testin
 	}
 	gw := testGateway("nginx", true)
 
-	if !r.applyConfiguredGatewayAnnotations(gw, nil) {
+	if !r.applyConfiguredGatewayAnnotations(context.Background(), gw, nil) {
 		t.Error("first apply = false, want true")
 	}
-	if r.applyConfiguredGatewayAnnotations(gw, nil) {
+	if r.applyConfiguredGatewayAnnotations(context.Background(), gw, nil) {
 		t.Error("second apply = true, want false so up-to-date Gateways are not rewritten")
 	}
 }
@@ -180,7 +180,7 @@ func TestCreateInitialGateway_AppliesAnnotationsByClass(t *testing.T) {
 				InfrastructureAnnotationsByClass: testAnnotationsByClass,
 				IngressClassEmpty:                "none",
 			}
-			got := infraAnnotations(r.createInitialGateway("gw", classIngress(tt.class)))
+			got := infraAnnotations(r.createInitialGateway(context.Background(), "gw", classIngress(tt.class)))
 			if len(got) != len(tt.want) {
 				t.Errorf("infrastructure annotations = %v, want %v", got, tt.want)
 			}

@@ -89,6 +89,14 @@ rules:
       - get
       - update
       - patch
+  # NginxProxy: read only, to check that the NginxProxy of a --gateway-group or --nginx-proxy-by-class
+  # exists before a Gateway references it
+  - apiGroups:
+      - gateway.nginx.org
+    resources:
+      - nginxproxies
+    verbs:
+      - get
   # CRDs (used to detect installed versions)
   - apiGroups:
       - apiextensions.k8s.io

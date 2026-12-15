@@ -23,9 +23,9 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
-func TestKeepEmptyGateways_KeepsGatewayWithoutRoutesUnchanged(t *testing.T) {
+func TestKeepGateways_KeepsGatewayWithoutRoutesUnchanged(t *testing.T) {
 	r := newReleaseReconciler(t, testGateway("app-api", true, "api.example.com"))
-	r.KeepEmptyGateways = true
+	r.KeepSharedGateways = true
 
 	updated, err := r.reconcileGatewayListeners(context.Background(), "app-api", nil)
 
@@ -37,7 +37,7 @@ func TestKeepEmptyGateways_KeepsGatewayWithoutRoutesUnchanged(t *testing.T) {
 	}
 	gw, ok := getGateway(t, r, "app-api")
 	if !ok {
-		t.Fatal("Gateway without HTTPRoutes was deleted despite KeepEmptyGateways")
+		t.Fatal("Gateway without HTTPRoutes was deleted despite KeepSharedGateways")
 	}
 	// Gateway API requires a listener, so the last one stays.
 	if len(gw.Spec.Listeners) != 1 || string(*gw.Spec.Listeners[0].Hostname) != "api.example.com" {
@@ -45,13 +45,13 @@ func TestKeepEmptyGateways_KeepsGatewayWithoutRoutesUnchanged(t *testing.T) {
 	}
 }
 
-func TestKeepEmptyGateways_KeepsGatewayWithOnlyHTTPListener(t *testing.T) {
+func TestKeepGateways_KeepsGatewayWithOnlyHTTPListener(t *testing.T) {
 	gw := testGateway("nginx", true, "web.example.com")
 	gw.Spec.Listeners = append([]gatewayv1.Listener{{
 		Name: httpListenerName, Port: httpListenerPort, Protocol: gatewayv1.HTTPProtocolType,
 	}}, gw.Spec.Listeners...)
 	r := newRedirectReconciler(t, gw, desiredHTTPSRedirectRoute(gw))
-	r.KeepEmptyGateways = true
+	r.KeepSharedGateways = true
 
 	if _, err := r.reconcileGatewayListeners(context.Background(), "nginx", nil); err != nil {
 		t.Fatalf("reconcileGatewayListeners() error: %v", err)
@@ -59,7 +59,7 @@ func TestKeepEmptyGateways_KeepsGatewayWithOnlyHTTPListener(t *testing.T) {
 
 	got, ok := getGateway(t, r, "nginx")
 	if !ok {
-		t.Fatal("Gateway without HTTPRoutes was deleted despite KeepEmptyGateways")
+		t.Fatal("Gateway without HTTPRoutes was deleted despite KeepSharedGateways")
 	}
 	if len(got.Spec.Listeners) != 1 || got.Spec.Listeners[0].Name != httpListenerName {
 		t.Errorf("listeners = %+v, want only the http listener (the unused HTTPS listener removed)", got.Spec.Listeners)

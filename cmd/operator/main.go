@@ -182,13 +182,14 @@ func main() {
 		GatewayClassName:                 cfg.GatewayClassName,
 		WatchNamespaces:                  cfg.WatchNamespaces,
 		IgnoreNamespaces:                 cfg.IgnoreNamespaces,
-		OneGatewayPerIngress:             cfg.OneGatewayPerIngressPatterns,
 		GatewaySharding:                  cfg.GatewaySharding,
 		AllowExternalNameServices:        cfg.ExternalNameServices == externalNameServicesAllow,
 		WildcardListeners:                cfg.ParsedWildcardListeners,
 		HTTPRedirect:                     cfg.HTTPRedirect,
 		TrustForwardedProto:              cfg.HTTPRedirectTrustForwardedProto,
-		KeepEmptyGateways:                cfg.KeepEmptyGateways,
+		KeepSharedGateways:               cfg.KeepSharedGateways,
+		GatewayGroups:                    cfg.ParsedGatewayGroups,
+		NginxProxyByClass:                cfg.NginxProxyByClassRules,
 		EnableDeletion:                   cfg.EnableDeletion,
 		HostnameRewriteFrom:              cfg.HostnameRewriteFrom,
 		HostnameRewriteTo:                cfg.HostnameRewriteTo,
@@ -243,7 +244,9 @@ func main() {
 		IngressClassEmpty:                cfg.IngressClassEmpty,
 		WildcardListeners:                cfg.ParsedWildcardListeners,
 		HTTPRedirect:                     cfg.HTTPRedirect,
-		KeepEmptyGateways:                cfg.KeepEmptyGateways,
+		KeepSharedGateways:               cfg.KeepSharedGateways,
+		GatewayGroups:                    cfg.ParsedGatewayGroups,
+		NginxProxyByClass:                cfg.NginxProxyByClassRules,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "HTTPRoute")
 		os.Exit(1)
@@ -263,9 +266,9 @@ func main() {
 		setupLog.Info("Never translating Ingresses in ignored namespaces", "namespaces", cfg.IgnoreNamespaces)
 	}
 
-	if len(cfg.OneGatewayPerIngressPatterns) > 0 {
-		setupLog.Info("Dedicated Gateway for Ingresses matching patterns, shared Gateway for the rest",
-			"patterns", cfg.OneGatewayPerIngressPatterns, "sharedGatewayName", cfg.GatewayName)
+	if len(cfg.ParsedGatewayGroups) > 0 {
+		setupLog.Info("Gateway groups for matching Ingresses, shared Gateway for the rest",
+			"groups", len(cfg.ParsedGatewayGroups), "sharedGatewayName", cfg.GatewayName)
 	} else {
 		setupLog.Info("Mode: Shared Gateway", "gatewayName", cfg.GatewayName)
 	}
@@ -368,13 +371,18 @@ type operatorConfig struct {
 	GatewayName                     string
 	GatewayClassName                string
 	WatchNamespace                  string
-	OneGatewayPerIngress            string
 	GatewaySharding                 bool
 	ExternalNameServices            string
 	WildcardListeners               string
 	HTTPRedirect                    bool
 	HTTPRedirectTrustForwardedProto bool
-	KeepEmptyGateways               bool
+	KeepSharedGateways              bool
+	GatewayGroups                   []string
+	GatewayGroupAnnotations         []string
+	GatewayGroupInfraAnnotations    []string
+	ParsedGatewayGroups             []controller.GatewayGroup
+	NginxProxyByClass               string
+	NginxProxyByClassRules          []translator.IngressClassAnnotationsRule
 	GatewayAnnotationFilters        string
 	HTTPRouteAnnotationFilters      string
 	EnableDeletion                  bool
@@ -420,7 +428,6 @@ type operatorConfig struct {
 	IgnoreNamespaces                 []string
 	IngressClassFilters              []string
 	IngressClassIgnoreFilters        []string
-	OneGatewayPerIngressPatterns     []string
 	ParsedWildcardListeners          []controller.WildcardListener
 }
 
@@ -436,7 +443,7 @@ func parseOperatorConfig() (operatorConfig, zap.Options, error) {
 		"The namespace where the Gateway resource will be created")
 	flag.StringVar(&cfg.GatewayName, "gateway-name", "ingress-gateway",
 		"The name of the shared Gateway for Ingresses without a class "+
-			"(not used for Ingresses selected by --one-gateway-per-ingress)")
+			"(not used for Ingresses in a --gateway-group)")
 	flag.StringVar(&cfg.GatewayClassName, "gateway-class-name", "nginx",
 		"The GatewayClass to use for created Gateway resources")
 	flag.StringVar(&cfg.WatchNamespace, "watch-namespace", "",
@@ -453,10 +460,6 @@ func parseOperatorConfig() (operatorConfig, zap.Options, error) {
 			"If an ingress class matches this list, it is skipped even if it matches --ingress-class-filter.")
 	flag.StringVar(&cfg.IngressClassEmpty, "ingress-class-empty", "none",
 		"Value to use when an Ingress has no class set. This value is matched against class filters.")
-	flag.Var(&boolOrStringFlag{value: &cfg.OneGatewayPerIngress}, "one-gateway-per-ingress",
-		"Comma-separated namespace/name glob patterns (e.g. 'prod/api-*,*/public-*'). Matching Ingresses get "+
-			"a dedicated Gateway named <namespace>-<name>-<hash>; the rest share a Gateway per ingress class. "+
-			"Passing the flag without a value (or 'true') selects all Ingresses ('*/*').")
 	flag.BoolVar(&cfg.GatewaySharding, "gateway-sharding", false,
 		"If true, a shared Gateway that reaches the Gateway API limit of 64 listeners spills over to "+
 			"Gateways named <name>-2, <name>-3, ... (each one gets its own load balancer)")
@@ -476,9 +479,29 @@ func parseOperatorConfig() (operatorConfig, zap.Options, error) {
 		"If true (with --http-redirect), plain HTTP requests carrying 'X-Forwarded-Proto: https' are served "+
 			"instead of redirected, e.g. from Cloudflare's Flexible SSL mode. Any client reaching port 80 can "+
 			"send the header, so only use it when port 80 is reachable through such a proxy only")
-	flag.BoolVar(&cfg.KeepEmptyGateways, "keep-empty-gateways", false,
-		"If true, managed Gateways no HTTPRoute uses anymore are kept instead of deleted, so their load "+
-			"balancer and its address stay (Gateway API requires a listener, so their last listener stays too)")
+	flag.Var(&stringListFlag{values: &cfg.GatewayGroups}, "gateway-group",
+		"Repeatable '<name>;<namespace/name>,...;label:<key>|annotation:<key>|ingress[;<NginxProxy>[;keep]]': Ingresses "+
+			"matching the patterns get one Gateway <name>-<value>-<hash> per value of the label or annotation (per "+
+			"Ingress with 'ingress'), across namespaces, "+
+			"referencing the NginxProxy (in the Gateway namespace) as parameters, kept when empty with 'keep'. "+
+			"The first matching group wins.")
+	flag.Var(&stringListFlag{values: &cfg.GatewayGroupAnnotations}, "gateway-group-annotations",
+		"Repeatable '<group>={\"key\":\"value\",...}': annotations set on the Gateways of that --gateway-group. "+
+			"In values, ${value} is the group value as a DNS label (lowercased, other characters than letters "+
+			"and digits replaced by '-'; a newer value giving the same label as an existing Gateway's gets no "+
+			"group Gateway) and ${gateway} the Gateway's name.")
+	flag.Var(&stringListFlag{values: &cfg.GatewayGroupInfraAnnotations}, "gateway-group-infrastructure-annotations",
+		"Repeatable '<group>={\"key\":\"value\",...}': spec.infrastructure.annotations of the Gateways of that "+
+			"--gateway-group (NGINX Gateway Fabric sets them on the NGINX Service and Deployment), with the "+
+			"placeholders of --gateway-group-annotations.")
+	flag.StringVar(&cfg.NginxProxyByClass, "nginx-proxy-by-class", "",
+		"Semicolon-separated ingressClassPattern:nginxProxy entries (pattern syntax of --annotations-by-class). "+
+			"The shared Gateways (and their shards) of a matching class reference that NginxProxy (in the Gateway "+
+			"namespace) as parameters, once it exists.")
+	flag.BoolVar(&cfg.KeepSharedGateways, "keep-shared-gateways", false,
+		"If true, the shared Gateways (per ingress class, and their shards) are kept instead of deleted once no "+
+			"HTTPRoute uses them, so their load balancer and its address stay (Gateway API requires a listener, so "+
+			"their last listener stays too). Group Gateways follow their --gateway-group's keep field.")
 	flag.BoolVar(&cfg.EnableDeletion, "enable-deletion", false,
 		"If true, delete HTTPRoute when Ingress is deleted (a managed Gateway is deleted once no routes remain)")
 	flag.StringVar(&cfg.HostnameRewriteFrom, "hostname-rewrite-from", "",
@@ -568,7 +591,7 @@ func parseOperatorConfig() (operatorConfig, zap.Options, error) {
 	flag.Parse()
 	if flag.NArg() > 0 {
 		return cfg, opts, fmt.Errorf("unexpected arguments %q: flags that take a value need '=' "+
-			"(e.g. --one-gateway-per-ingress='prod/*')", flag.Args())
+			"(e.g. --gateway-group='review;review-apps/*;label:app.kubernetes.io/instance')", flag.Args())
 	}
 
 	if cfg.Verbosity > 0 {
@@ -620,12 +643,14 @@ func parseOperatorConfig() (operatorConfig, zap.Options, error) {
 	if err != nil {
 		return cfg, opts, fmt.Errorf("invalid wildcard-listeners value: %w", err)
 	}
+	if cfg.ParsedGatewayGroups, err = parseGatewayGroups(cfg); err != nil {
+		return cfg, opts, err
+	}
+	if cfg.NginxProxyByClassRules, err = controller.ParseNginxProxyByClass(cfg.NginxProxyByClass); err != nil {
+		return cfg, opts, fmt.Errorf("invalid --nginx-proxy-by-class: %w", err)
+	}
 	if cfg.HTTPRedirectTrustForwardedProto && !cfg.HTTPRedirect {
 		return cfg, opts, fmt.Errorf("--http-redirect-trust-forwarded-proto requires --http-redirect")
-	}
-	cfg.OneGatewayPerIngressPatterns, err = controller.ParseOneGatewayPerIngress(cfg.OneGatewayPerIngress)
-	if err != nil {
-		return cfg, opts, fmt.Errorf("invalid one-gateway-per-ingress value: %w", err)
 	}
 	if cfg.ExternalDNSAnnotationPrefix == "" {
 		return cfg, opts, fmt.Errorf("external-dns-annotation-prefix must not be empty")
@@ -664,26 +689,48 @@ func parseOperatorConfig() (operatorConfig, zap.Options, error) {
 	return cfg, opts, nil
 }
 
-// boolOrStringFlag is a string flag that may also be given without a value, like a boolean flag;
-// a bare --flag sets the value to "true".
-type boolOrStringFlag struct {
-	value *string
+// parseGatewayGroups parses --gateway-group and adds --gateway-group-annotations and
+// --gateway-group-infrastructure-annotations to the groups.
+func parseGatewayGroups(cfg operatorConfig) ([]controller.GatewayGroup, error) {
+	var groups []controller.GatewayGroup
+	for _, raw := range cfg.GatewayGroups {
+		group, err := controller.ParseGatewayGroup(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid --gateway-group: %w", err)
+		}
+		groups = append(groups, group)
+	}
+	if err := controller.ValidateGatewayGroups(groups); err != nil {
+		return nil, fmt.Errorf("invalid --gateway-group: %w", err)
+	}
+	for _, raw := range cfg.GatewayGroupAnnotations {
+		if err := controller.SetGatewayGroupAnnotations(groups, raw, false); err != nil {
+			return nil, fmt.Errorf("invalid --gateway-group-annotations: %w", err)
+		}
+	}
+	for _, raw := range cfg.GatewayGroupInfraAnnotations {
+		if err := controller.SetGatewayGroupAnnotations(groups, raw, true); err != nil {
+			return nil, fmt.Errorf("invalid --gateway-group-infrastructure-annotations: %w", err)
+		}
+	}
+	return groups, nil
 }
 
-func (f *boolOrStringFlag) String() string {
-	if f.value == nil {
+// stringListFlag collects the values of a repeatable flag.
+type stringListFlag struct {
+	values *[]string
+}
+
+func (f *stringListFlag) String() string {
+	if f.values == nil {
 		return ""
 	}
-	return *f.value
+	return strings.Join(*f.values, " ")
 }
 
-func (f *boolOrStringFlag) Set(value string) error {
-	*f.value = value
+func (f *stringListFlag) Set(value string) error {
+	*f.values = append(*f.values, value)
 	return nil
-}
-
-func (f *boolOrStringFlag) IsBoolFlag() bool {
-	return true
 }
 
 // --external-name-services values.
