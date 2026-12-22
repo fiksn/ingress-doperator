@@ -540,7 +540,8 @@ func parseOperatorConfig() (operatorConfig, zap.Options, error) {
 			"Gateway namespace is copied as <name>-<gateway> for every managed Gateway whose name matches.")
 	flag.StringVar(&cfg.IngressClassSnippetsFilters, "ingress-class-snippets-filter", "",
 		"Comma-separated list of pattern:snippetsFilterName entries. "+
-			"If ingress class matches the glob, the SnippetsFilter is copied from the Gateway namespace and attached.")
+			"If ingress class matches the glob (a pattern '!glob' matches the classes glob does not), "+
+			"the SnippetsFilter is copied from the Gateway namespace and attached.")
 	flag.StringVar(&cfg.IngressNameSnippetsFilters, "ingress-name-snippets-filter", "",
 		"Comma-separated list of pattern:snippetsFilterName entries. "+
 			"If ingress name matches the glob, the SnippetsFilter is copied from the Gateway namespace and attached.")

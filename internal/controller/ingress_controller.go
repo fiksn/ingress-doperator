@@ -1106,7 +1106,7 @@ func (r *IngressReconciler) applySnippetsFilters(
 		if mapping.Pattern == "" {
 			continue
 		}
-		matched, err := filepath.Match(mapping.Pattern, ingressClass)
+		matched, err := translator.MatchClassPattern(mapping.Pattern, ingressClass)
 		if err != nil {
 			logger.Error(err, "invalid ingress class pattern for snippets filter", "pattern", mapping.Pattern)
 			continue
@@ -1978,7 +1978,7 @@ func (r *IngressReconciler) enqueueIngressesForSnippetsName(
 			if mapping.Pattern == "" || mapping.Name != filterName {
 				continue
 			}
-			matched, err := filepath.Match(mapping.Pattern, ingressClass)
+			matched, err := translator.MatchClassPattern(mapping.Pattern, ingressClass)
 			if err != nil {
 				continue
 			}

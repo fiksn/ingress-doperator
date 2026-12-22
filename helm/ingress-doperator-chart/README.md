@@ -114,7 +114,7 @@ The following table lists the configurable parameters of the ingress-doperator c
 | `operator.hostnameRewriteTo` | Comma-separated replacement domain suffixes | `""` |
 | `operator.ingressPostProcessing` | How to postprocess Ingress: `none`, `disable`, `remove`, `disable-external-dns`, or `shadow-external-dns` | `"none"` |
 | `operator.externalDNSAnnotationPrefix` | Annotation prefix understood by external-dns (`external-dns.alpha.kubernetes.io` for older versions) | `"external-dns.kubernetes.io"` |
-| `operator.ingressClassSnippetsFilter` | SnippetsFilter mappings for ingress class patterns | `""` |
+| `operator.ingressClassSnippetsFilter` | SnippetsFilter mappings for ingress class patterns (`pattern:filter,...`; `!glob` matches the classes `glob` does not, e.g. `*public*:a,!*public*:b` gives every class exactly one) | `""` |
 | `operator.ingressNameSnippetsFilter` | SnippetsFilter mappings for ingress name patterns | `""` |
 | `operator.ingressAnnotationSnippetsAdd` | SnippetsFilter add rules based on ingress annotations | `""` |
 | `operator.ingressAnnotationSnippetsRemove` | SnippetsFilter remove rules based on ingress annotations | `""` |
@@ -188,7 +188,7 @@ operator:
         external-dns.kubernetes.io/target: ${value}.review.example.com
       infrastructureAnnotations:         # optional; NGF copies them to the NGINX Service
         external-dns.kubernetes.io/hostname: ${value}.review.example.com
-        external-dns.kubernetes.io/ttl: "15"
+        external-dns.kubernetes.io/ttl: "60"
     - name: dedicated
       ingresses: ["prod/api-*"]
       groupBy: ingress

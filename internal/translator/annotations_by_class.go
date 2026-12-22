@@ -102,7 +102,7 @@ func ClassInfrastructureAnnotations(rules []IngressClassAnnotationsRule, ingress
 			}
 			continue
 		}
-		ok, err := matchClassPattern(rule.Pattern, ingressClass)
+		ok, err := MatchClassPattern(rule.Pattern, ingressClass)
 		if err != nil {
 			log.Log.WithName("classInfraAnnotations").Error(err, "Invalid ingress class pattern",
 				"pattern", rule.Pattern)
@@ -121,9 +121,9 @@ func ClassInfrastructureAnnotations(rules []IngressClassAnnotationsRule, ingress
 	return fallback
 }
 
-// matchClassPattern reports whether ingressClass matches the glob pattern, or, for "!glob",
+// MatchClassPattern reports whether ingressClass matches the glob pattern, or, for "!glob",
 // whether it does not match glob.
-func matchClassPattern(pattern, ingressClass string) (bool, error) {
+func MatchClassPattern(pattern, ingressClass string) (bool, error) {
 	if negated, ok := strings.CutPrefix(pattern, "!"); ok {
 		matched, err := filepath.Match(negated, ingressClass)
 		return err == nil && !matched, err

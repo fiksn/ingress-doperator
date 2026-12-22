@@ -281,7 +281,7 @@ func (m *IngressMutator) applyIngressClassSnippetsFilters(
 		if mapping.Pattern == "" {
 			continue
 		}
-		matched, err := filepath.Match(mapping.Pattern, ingressClass)
+		matched, err := translator.MatchClassPattern(mapping.Pattern, ingressClass)
 		if err != nil {
 			logger.Error(err, "invalid ingress class pattern for snippets filter", "pattern", mapping.Pattern)
 			continue
@@ -380,7 +380,7 @@ func (m *IngressMutator) finalizeIngressClassSnippetsFilters(ctx context.Context
 		if mapping.Pattern == "" {
 			continue
 		}
-		matched, err := filepath.Match(mapping.Pattern, ingressClass)
+		matched, err := translator.MatchClassPattern(mapping.Pattern, ingressClass)
 		if err != nil {
 			logger.Error(err, "invalid ingress class pattern for snippets filter", "pattern", mapping.Pattern)
 			continue

@@ -97,7 +97,8 @@ func main() {
 		"Comma-separated key=value pairs for Gateway metadata annotations")
 	flag.StringVar(&ingressClassSnippetsFilters, "ingress-class-snippets-filter", "",
 		"Comma-separated list of pattern:snippetsFilterName entries. "+
-			"If ingress class matches the glob, the SnippetsFilter is copied from the Gateway namespace and attached.")
+			"If ingress class matches the glob (a pattern '!glob' matches the classes glob does not), "+
+			"the SnippetsFilter is copied from the Gateway namespace and attached.")
 	flag.StringVar(&ingressNameSnippetsFilters, "ingress-name-snippets-filter", "",
 		"Comma-separated list of pattern:snippetsFilterName entries. "+
 			"If ingress name matches the glob, the SnippetsFilter is copied from the Gateway namespace and attached.")

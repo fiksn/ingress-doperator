@@ -284,6 +284,7 @@ webhooks:
 --ingress-class-empty string                Value to use when an Ingress has no class set
                                             (default: "none")
 --ingress-class-snippets-filter string      Comma-separated list of pattern:snippetsFilterName entries
+                                            ("!glob" matches the classes glob does not)
 --ingress-name-snippets-filter string       Comma-separated list of pattern:snippetsFilterName entries
 --ingress-annotation-snippets-add string    Semicolon-separated list of key=value:filter1,filter2 entries
 --ingress-annotation-snippets-remove string Semicolon-separated list of key=value:filter1,filter2 entries
@@ -928,6 +929,7 @@ The operator accepts the following command-line flags:
                                               traefik.ingress.kubernetes.io,ingress-doperator.fiction.si";
                                               the Helm chart also excludes cert-manager.io)
 --ingress-class-snippets-filter string        Comma-separated list of pattern:snippetsFilterName entries
+                                              ("!glob" matches the classes glob does not)
 --ingress-name-snippets-filter string         Comma-separated list of pattern:snippetsFilterName entries
 --ingress-annotation-snippets-add string      Semicolon-separated list of key=value:filter1,filter2 entries
 --ingress-annotation-snippets-remove string   Semicolon-separated list of key=value:filter1,filter2 entries
@@ -1004,7 +1006,7 @@ operator:
         external-dns.kubernetes.io/target: ${value}.review.example.com
       infrastructureAnnotations:                   # optional
         external-dns.kubernetes.io/hostname: ${value}.review.example.com
-        external-dns.kubernetes.io/ttl: "15"
+        external-dns.kubernetes.io/ttl: "60"
     - name: dedicated
       ingresses: ["prod/api-*"]
       groupBy: ingress                             # one Gateway per Ingress
