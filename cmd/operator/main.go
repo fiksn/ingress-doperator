@@ -524,10 +524,11 @@ func parseOperatorConfig() (operatorConfig, zap.Options, error) {
 		"Comma-separated key=value pairs for Gateway metadata annotations (applied to all Gateways)")
 	flag.StringVar(&cfg.GatewayInfraAnnotations, "gateway-infrastructure-annotations",
 		DefaultGatewayInfraAnnotations,
-		"Comma-separated key=value pairs for Gateway infrastructure annotations (applied to all Gateways)")
+		"Comma-separated key=value pairs for Gateway infrastructure annotations (applied to all Gateways); "+
+			"write a comma, semicolon or backslash in a value as \\, \\; or \\\\")
 	flag.StringVar(&cfg.AnnotationsByClass, "annotations-by-class", "",
 		"Semicolon-separated list of ingressClassPattern:key=value pairs for Gateway infrastructure annotations "+
-			"(e.g., '*private*:k=v,k2=v2;*:k3=v3').")
+			"(e.g., '*private*:k=v,k2=v2;*:k3=v3'); write a comma, semicolon or backslash in a value as \\, \\; or \\\\.")
 	flag.StringVar(&cfg.ListenerTLSOptions, "gateway-listener-tls-options", "",
 		"Comma-separated key=value pairs set as tls.options on every HTTPS listener ingress-doperator manages "+
 			"(e.g., 'nginx.org/ssl-ecdh-curve=X25519MLKEM768:X25519:prime256v1').")
@@ -668,8 +669,8 @@ func parseOperatorConfig() (operatorConfig, zap.Options, error) {
 			}
 		}
 	}
-	cfg.GatewayAnnotationsMap = parseKeyValueCSV(cfg.GatewayAnnotations)
-	cfg.GatewayInfraAnnotationsMap = parseKeyValueCSV(cfg.GatewayInfraAnnotations)
+	cfg.GatewayAnnotationsMap = translator.ParseKeyValueList(cfg.GatewayAnnotations)
+	cfg.GatewayInfraAnnotationsMap = translator.ParseKeyValueList(cfg.GatewayInfraAnnotations)
 	cfg.InfrastructureAnnotationsByClass, err = translator.ParseIngressClassAnnotationsByClass(cfg.AnnotationsByClass)
 	if err != nil {
 		return cfg, opts, fmt.Errorf("invalid annotations-by-class value: %w", err)
@@ -897,20 +898,6 @@ func appendFilterIfMissing(filterList []string, value string) []string {
 		}
 	}
 	return append(filterList, value)
-}
-
-func parseKeyValueCSV(raw string) map[string]string {
-	out := make(map[string]string)
-	if raw == "" {
-		return out
-	}
-	for _, pair := range strings.Split(raw, ",") {
-		parts := strings.SplitN(pair, "=", 2)
-		if len(parts) == 2 {
-			out[strings.TrimSpace(parts[0])] = strings.TrimSpace(parts[1])
-		}
-	}
-	return out
 }
 
 func validateHostnameRewrite(from, to string) (int, error) {

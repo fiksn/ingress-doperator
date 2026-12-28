@@ -174,7 +174,7 @@ spec:
     spec:
       containers:
       - name: webhook
-        image: fiksn/ingress-doperator-webhook:v0.1.13
+        image: fiksn/ingress-doperator-webhook:v0.1.14
         imagePullPolicy: Always
         command:
           - /webhook
@@ -275,6 +275,7 @@ webhooks:
 --hostname-rewrite-from string              Comma-separated list of domain suffixes to match
 --hostname-rewrite-to string                Comma-separated list of replacement domain suffixes
 --gateway-annotations string                Comma-separated key=value pairs for Gateway annotations
+                                            (write a comma, semicolon or backslash in a value as \, \; or \\)
 --gateway-annotation-filters string         Comma-separated list of annotation prefixes to exclude from Gateway
 --httproute-annotation-filters string       Comma-separated list of annotation prefixes to exclude from HTTPRoute
 --ingress-class-filter string               Comma-separated list of glob patterns to filter which ingress classes to process
@@ -948,6 +949,8 @@ The operator accepts the following command-line flags:
 --gateway-listener-tls-options-by-class string
                                               Semicolon-separated ingressClassPattern:key=value,key=value entries
                                               added to --gateway-listener-tls-options ('!' as fallback)
+                                              (in the five flags above, write a comma, semicolon or backslash
+                                              inside a value as \, \; or \\)
 --gateway-snippets-policy string              Comma-separated gatewayNamePattern:snippetsPolicyName entries; the
                                               SnippetsPolicy is copied as <name>-<gateway> for matching Gateways
 --reconcile-cache-persist                     Persist reconcile cache to ConfigMaps (default: true)
@@ -1692,7 +1695,7 @@ left uncommitted; commit and tag it yourself.
 **Build and push your image to the location specified by `IMG`:**
 
 ```sh
-make docker-build docker-push IMG=fiksn/ingress-doperator:v0.1.13
+make docker-build docker-push IMG=fiksn/ingress-doperator:v0.1.14
 ```
 
 **NOTE:** This image ought to be published in the personal registry you specified.
@@ -1751,7 +1754,7 @@ Following the options to release and provide this solution to the users.
 1. Build the installer for the image built and published in the registry:
 
 ```sh
-make build-installer IMG=fiksn/ingress-doperator:v0.1.13
+make build-installer IMG=fiksn/ingress-doperator:v0.1.14
 ```
 
 **NOTE:** The makefile target mentioned above generates an 'install.yaml'

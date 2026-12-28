@@ -47,6 +47,16 @@ func TestParseListenerTLSOptions(t *testing.T) {
 	}
 }
 
+func TestParseListenerTLSOptions_EscapedComma(t *testing.T) {
+	got, err := ParseListenerTLSOptions(sessionTimeoutOption + `=1h\,2h,` + ecdhCurveOption + "=" + pqCurves)
+	if err != nil {
+		t.Fatalf("ParseListenerTLSOptions() error: %v", err)
+	}
+	if len(got) != 2 || got[sessionTimeoutOption] != "1h,2h" || got[ecdhCurveOption] != pqCurves {
+		t.Errorf("ParseListenerTLSOptions() = %v, want the escaped comma kept in one value", got)
+	}
+}
+
 func TestParseListenerTLSOptions_Invalid(t *testing.T) {
 	tooMany := make([]string, 0, maxListenerTLSOptions+1)
 	for i := 0; i <= maxListenerTLSOptions; i++ {

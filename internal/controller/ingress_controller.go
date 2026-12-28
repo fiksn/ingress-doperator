@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1377,16 +1378,28 @@ func (r *IngressReconciler) finalizeDeletion(
 	return ctrl.Result{}, nil
 }
 
-func (r *IngressReconciler) evictReconcileCache(ingress *networkingv1.Ingress) {
-	if ingress == nil || r.ReconcileCache == nil {
+// evictReconcileCache drops the reconcile cache entries of the Ingresses, so their next reconcile
+// is not skipped as unchanged, and persists the cache once.
+func (r *IngressReconciler) evictReconcileCache(ingresses ...*networkingv1.Ingress) {
+	if r.ReconcileCache == nil {
 		return
 	}
-	if string(ingress.UID) == "" {
-		return
-	}
-	key := utils.ReconcileCacheKey(string(ingress.UID))
 	r.reconcileCacheMu.Lock()
-	delete(r.ReconcileCache, key)
+	evicted := false
+	for _, ingress := range ingresses {
+		if ingress == nil || ingress.UID == "" {
+			continue
+		}
+		key := utils.ReconcileCacheKey(string(ingress.UID))
+		if _, ok := r.ReconcileCache[key]; ok {
+			delete(r.ReconcileCache, key)
+			evicted = true
+		}
+	}
+	if !evicted {
+		r.reconcileCacheMu.Unlock()
+		return
+	}
 	cacheCopyEntries := make(map[string]utils.ReconcileCacheEntry, len(r.ReconcileCache))
 	for k, v := range r.ReconcileCache {
 		cacheCopyEntries[k] = v
@@ -1916,17 +1929,18 @@ func (r *IngressReconciler) enqueueAllIngresses(ctx context.Context) []reconcile
 		return nil
 	}
 	requests := make([]reconcile.Request, 0, len(list.Items))
-	for _, ingress := range list.Items {
-		if !r.shouldEnqueueIngress(&ingress) {
+	var matched []*networkingv1.Ingress
+	for i := range list.Items {
+		ingress := &list.Items[i]
+		if !r.shouldEnqueueIngress(ingress) {
 			continue
 		}
+		matched = append(matched, ingress)
 		requests = append(requests, reconcile.Request{
-			NamespacedName: types.NamespacedName{
-				Namespace: ingress.Namespace,
-				Name:      ingress.Name,
-			},
+			NamespacedName: types.NamespacedName{Namespace: ingress.Namespace, Name: ingress.Name},
 		})
 	}
+	r.evictReconcileCache(matched...)
 	return requests
 }
 
@@ -1959,6 +1973,10 @@ func (r *IngressReconciler) enqueueIngressesForExtension(
 	return r.enqueueIngressesForAnnotation(ctx, filterName, annotationKey)
 }
 
+// enqueueIngressesForSnippetsName re-reconciles the Ingresses that use the SnippetsFilter template
+// filterName (by annotation or a class, name or annotation rule), so their copies follow a change
+// or deletion of the template. They are evicted from the reconcile cache, which would otherwise
+// skip them as unchanged.
 func (r *IngressReconciler) enqueueIngressesForSnippetsName(
 	ctx context.Context,
 	filterName string,
@@ -1969,66 +1987,42 @@ func (r *IngressReconciler) enqueueIngressesForSnippetsName(
 		log.FromContext(ctx).Error(err, "failed to list Ingresses for SnippetsFilter change")
 		return requests
 	}
-	for _, ingress := range list.Items {
-		if !r.shouldEnqueueIngress(&ingress) {
-			continue
-		}
-		ingressClass := r.getIngressClass(&ingress)
-		for _, mapping := range r.IngressClassSnippetsFilters {
-			if mapping.Pattern == "" || mapping.Name != filterName {
-				continue
-			}
-			matched, err := translator.MatchClassPattern(mapping.Pattern, ingressClass)
-			if err != nil {
-				continue
-			}
-			if !matched {
-				continue
-			}
+	var matched []*networkingv1.Ingress
+	for i := range list.Items {
+		ingress := &list.Items[i]
+		if r.shouldEnqueueIngress(ingress) && r.snippetsRulesSelect(ingress, filterName) {
+			matched = append(matched, ingress)
 			requests = append(requests, reconcile.Request{
-				NamespacedName: types.NamespacedName{
-					Namespace: ingress.Namespace,
-					Name:      ingress.Name,
-				},
+				NamespacedName: types.NamespacedName{Namespace: ingress.Namespace, Name: ingress.Name},
 			})
-			break
-		}
-		for _, mapping := range r.IngressNameSnippetsFilters {
-			if mapping.Pattern == "" || mapping.Name != filterName {
-				continue
-			}
-			matched, err := filepath.Match(mapping.Pattern, ingress.Name)
-			if err != nil {
-				continue
-			}
-			if !matched {
-				continue
-			}
-			requests = append(requests, reconcile.Request{
-				NamespacedName: types.NamespacedName{
-					Namespace: ingress.Namespace,
-					Name:      ingress.Name,
-				},
-			})
-			break
-		}
-		for _, name := range utils.MatchIngressAnnotationSnippetsRules(
-			ingress.Annotations,
-			r.IngressAnnotationSnippetsAdd,
-		) {
-			if name != filterName {
-				continue
-			}
-			requests = append(requests, reconcile.Request{
-				NamespacedName: types.NamespacedName{
-					Namespace: ingress.Namespace,
-					Name:      ingress.Name,
-				},
-			})
-			break
 		}
 	}
+	r.evictReconcileCache(matched...)
 	return dedupeReconcileRequests(requests)
+}
+
+// snippetsRulesSelect reports whether a class, name or annotation rule gives the Ingress the
+// SnippetsFilter filterName.
+func (r *IngressReconciler) snippetsRulesSelect(ingress *networkingv1.Ingress, filterName string) bool {
+	ingressClass := r.getIngressClass(ingress)
+	for _, mapping := range r.IngressClassSnippetsFilters {
+		if mapping.Pattern == "" || mapping.Name != filterName {
+			continue
+		}
+		if matched, err := translator.MatchClassPattern(mapping.Pattern, ingressClass); err == nil && matched {
+			return true
+		}
+	}
+	for _, mapping := range r.IngressNameSnippetsFilters {
+		if mapping.Pattern == "" || mapping.Name != filterName {
+			continue
+		}
+		if matched, err := filepath.Match(mapping.Pattern, ingress.Name); err == nil && matched {
+			return true
+		}
+	}
+	return slices.Contains(utils.MatchIngressAnnotationSnippetsRules(ingress.Annotations, r.IngressAnnotationSnippetsAdd),
+		filterName)
 }
 
 func (r *IngressReconciler) enqueueIngressesForAnnotation(
@@ -2042,23 +2036,19 @@ func (r *IngressReconciler) enqueueIngressesForAnnotation(
 		return nil
 	}
 	requests := make([]reconcile.Request, 0, len(list.Items))
-	for _, ingress := range list.Items {
-		if !r.shouldEnqueueIngress(&ingress) {
+	var matched []*networkingv1.Ingress
+	for i := range list.Items {
+		ingress := &list.Items[i]
+		if !r.shouldEnqueueIngress(ingress) ||
+			!slices.Contains(utils.ParseCommaSeparatedAnnotation(ingress.Annotations, annotationKey), filterName) {
 			continue
 		}
-		names := utils.ParseCommaSeparatedAnnotation(ingress.Annotations, annotationKey)
-		for _, name := range names {
-			if name == filterName {
-				requests = append(requests, reconcile.Request{
-					NamespacedName: types.NamespacedName{
-						Namespace: ingress.Namespace,
-						Name:      ingress.Name,
-					},
-				})
-				break
-			}
-		}
+		matched = append(matched, ingress)
+		requests = append(requests, reconcile.Request{
+			NamespacedName: types.NamespacedName{Namespace: ingress.Namespace, Name: ingress.Name},
+		})
 	}
+	r.evictReconcileCache(matched...)
 	return requests
 }
 

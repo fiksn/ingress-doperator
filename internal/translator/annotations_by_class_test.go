@@ -18,6 +18,7 @@ package translator
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +65,78 @@ func TestClassInfrastructureAnnotations_InvalidNegatedPatternMatchesNothing(t *t
 
 	if got := ClassInfrastructureAnnotations(rules, "public"); len(got) != 0 {
 		t.Errorf("invalid negated pattern matched: %v", got)
+	}
+}
+
+func TestParseIngressClassAnnotationsByClass_EscapedSeparators(t *testing.T) {
+	rules, err := ParseIngressClassAnnotationsByClass(
+		`*public*:example.com/ports=80\,443,example.com/attrs=a=1\,b=2;` +
+			`*private*:example.com/list=x\;y,example.com/path=C:\\dir,example.com/regex=^a\.b$`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []IngressClassAnnotationsRule{
+		{Pattern: "*public*", Annotations: map[string]string{
+			"example.com/ports": "80,443", "example.com/attrs": "a=1,b=2",
+		}},
+		{Pattern: "*private*", Annotations: map[string]string{
+			"example.com/list": "x;y", "example.com/path": `C:\dir`, "example.com/regex": `^a\.b$`,
+		}},
+	}
+	if !reflect.DeepEqual(rules, want) {
+		t.Errorf("rules = %+v, want %+v", rules, want)
+	}
+}
+
+func TestParseIngressClassAnnotationsByClass_UnescapedCommaStillFails(t *testing.T) {
+	if _, err := ParseIngressClassAnnotationsByClass("*:example.com/ports=80,443"); err == nil {
+		t.Error("want an error for a bare comma inside a value")
+	}
+}
+
+func TestSplitEscaped(t *testing.T) {
+	tests := map[string][]string{
+		``:          {``},
+		`a,b`:       {`a`, `b`},
+		`a\,b,c`:    {`a\,b`, `c`},
+		`a\\,b`:     {`a\\`, `b`},
+		`a,`:        {`a`, ``},
+		`trailing\`: {`trailing\`},
+	}
+	for in, want := range tests {
+		if got := SplitEscaped(in, ','); !reflect.DeepEqual(got, want) {
+			t.Errorf("SplitEscaped(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestEscapeRoundTrip checks that any value escaped with \ before , ; and \ survives a split at
+// commas and unescaping unchanged.
+func TestEscapeRoundTrip(t *testing.T) {
+	escape := strings.NewReplacer(`\`, `\\`, `,`, `\,`, `;`, `\;`)
+	values := []string{``, `plain`, `a,b`, `a;b`, `a\b`, `\`, `,,`, `\,`, `x\;,y`, `^a\.b$`, `trailing\\`}
+	for _, first := range values {
+		for _, second := range values {
+			parts := SplitEscaped(escape.Replace(first)+","+escape.Replace(second), ',')
+			if len(parts) != 2 || UnescapeSeparators(parts[0]) != first || UnescapeSeparators(parts[1]) != second {
+				t.Errorf("round trip of %q, %q gave %q", first, second, parts)
+			}
+		}
+	}
+}
+
+func TestParseKeyValueList(t *testing.T) {
+	tests := map[string]map[string]string{
+		"":                         {},
+		"a=1, b = 2":               {"a": "1", "b": "2"},
+		`attrs=x=1\,y=2,ttl=60`:    {"attrs": "x=1,y=2", "ttl": "60"},
+		`list=a\;b,path=C:\\dir`:   {"list": "a;b", "path": `C:\dir`},
+		"no-equals,ok=1":           {"ok": "1"},
+		`regex=^a\.b$,other=value`: {"regex": `^a\.b$`, "other": "value"},
+	}
+	for raw, want := range tests {
+		if got := ParseKeyValueList(raw); !reflect.DeepEqual(got, want) {
+			t.Errorf("ParseKeyValueList(%q) = %v, want %v", raw, got, want)
+		}
 	}
 }

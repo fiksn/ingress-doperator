@@ -5,7 +5,7 @@ replicaCount: 1
 image:
   repository: fiksn/ingress-doperator
   pullPolicy: IfNotPresent
-  tag: v0.1.13
+  tag: v0.1.14
 
 imagePullSecrets: []
 nameOverride: ""
@@ -153,6 +153,11 @@ operator:
   ingressNameSnippetsFilter: ""
   ingressAnnotationSnippetsAdd: ""
   ingressAnnotationSnippetsRemove: ""
+
+  # In gatewayAnnotations, gatewayInfraAnnotations, annotationsByClass and the gatewayListenerTLSOptions
+  # values below, write a comma, semicolon or backslash inside a value as \, \; or \\ (in a
+  # single-quoted YAML string; double the backslashes in a double-quoted one), e.g.
+  # '*public*:service.beta.kubernetes.io/aws-load-balancer-target-group-attributes=preserve_client_ip.enabled=false\,proxy_protocol_v2.enabled=true'
 
   # Gateway annotations (comma-separated key=value pairs)
   gatewayAnnotations: "cert-manager.io/acme-challenge-type=dns01,cert-manager.io/acme-dns01-provider=default,cert-manager.io/cluster-issuer=letsencrypt-cert-manager"

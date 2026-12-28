@@ -19,6 +19,7 @@ package utils
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -625,6 +626,8 @@ type nginxIngressSnippetState struct {
 	referrerPolicy        string
 	sslProxyHeaders       []sslProxyHeader
 	whitelistSourceRanges []string
+	// whitelistInvalid tells that an allowlist was given whose entries were all invalid.
+	whitelistInvalid      bool
 	blacklistSourceRanges []string
 	customHTTPErrors      []string
 	rewriteTarget         string
@@ -710,8 +713,31 @@ func applyEmulatedIngressAnnotationValue(state *nginxIngressSnippetState, suffix
 		applyRedirectIngressAnnotationValue(state, suffix, value)
 }
 
+// applySourceRangeAnnotationValue records the valid entries of an allowlist or denylist annotation.
+// An allowlist whose entries are all invalid denies all clients. Returns true when it consumes the
+// annotation.
+func applySourceRangeAnnotationValue(state *nginxIngressSnippetState, suffix, value string) bool {
+	switch suffix {
+	case allowlistSourceRangeKey, whitelistSourceRangeKey:
+		entries := parseCommaSeparated(value)
+		ranges := validSourceRanges(state, suffix, entries)
+		if len(entries) > 0 && len(ranges) == 0 {
+			state.whitelistInvalid = true
+			state.warnings = append(state.warnings, fmt.Sprintf(
+				"annotation %s%s has no valid entry; denying all clients", nginxIngressAnnotationPrefix, suffix))
+		}
+		state.whitelistSourceRanges = append(state.whitelistSourceRanges, ranges...)
+		return true
+	case denylistSourceRangeKey, blacklistSourceRangeKey:
+		ranges := validSourceRanges(state, suffix, parseCommaSeparated(value))
+		state.blacklistSourceRanges = append(state.blacklistSourceRanges, ranges...)
+		return true
+	}
+	return false
+}
+
 func applyIngressAnnotationValue(state *nginxIngressSnippetState, suffix, value string) bool {
-	if applyEmulatedIngressAnnotationValue(state, suffix, value) {
+	if applyEmulatedIngressAnnotationValue(state, suffix, value) || applySourceRangeAnnotationValue(state, suffix, value) {
 		return true
 	}
 
@@ -723,16 +749,6 @@ func applyIngressAnnotationValue(state *nginxIngressSnippetState, suffix, value 
 			return true
 		}
 		state.proxyBodySizeValue = value
-		return true
-	case allowlistSourceRangeKey, whitelistSourceRangeKey:
-		ranges := parseCommaSeparated(value)
-		ranges = filterSafeSnippetValues(state, suffix, ranges)
-		state.whitelistSourceRanges = append(state.whitelistSourceRanges, ranges...)
-		return true
-	case denylistSourceRangeKey, blacklistSourceRangeKey:
-		ranges := parseCommaSeparated(value)
-		ranges = filterSafeSnippetValues(state, suffix, ranges)
-		state.blacklistSourceRanges = append(state.blacklistSourceRanges, ranges...)
 		return true
 	case clientMaxBodySizeKey:
 		if !isUsableSnippetValue(state, suffix, value) {
@@ -1020,7 +1036,7 @@ func appendRewriteAndACLLines(lines []string, state nginxIngressSnippetState) []
 	for _, cidr := range uniqueStrings(state.whitelistSourceRanges) {
 		lines = append(lines, fmt.Sprintf("allow %s;", cidr))
 	}
-	if len(state.whitelistSourceRanges) > 0 {
+	if len(state.whitelistSourceRanges) > 0 || state.whitelistInvalid {
 		lines = append(lines, "deny all;")
 	}
 	return lines
@@ -1080,20 +1096,21 @@ func isSafeSnippetValue(state *nginxIngressSnippetState, key, value string) bool
 	return true
 }
 
-func filterSafeSnippetValues(state *nginxIngressSnippetState, key string, values []string) []string {
-	if len(values) == 0 {
-		return values
-	}
-	out := make([]string, 0, len(values))
-	for _, value := range values {
-		if containsUnsafeSnippetChars(value) {
-			state.warnings = append(state.warnings,
-				fmt.Sprintf("annotation %s contains unsafe characters (\\n, \\r, ';', '{', '}'); ignoring value %q", key, value))
+// validSourceRanges returns the entries of a source range annotation that are IP addresses or
+// CIDRs, the forms NGINX allow/deny take; the others are dropped with a warning, as NGINX would
+// otherwise reject the whole configuration.
+func validSourceRanges(state *nginxIngressSnippetState, suffix string, entries []string) []string {
+	valid := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if _, _, err := net.ParseCIDR(entry); err == nil || net.ParseIP(entry) != nil {
+			valid = append(valid, entry)
 			continue
 		}
-		out = append(out, value)
+		state.warnings = append(state.warnings, fmt.Sprintf(
+			"annotation %s%s entry %q is not an IP address or CIDR; ignoring it",
+			nginxIngressAnnotationPrefix, suffix, entry))
 	}
-	return out
+	return valid
 }
 
 var (

@@ -201,15 +201,7 @@ func main() {
 	}
 
 	// Parse gateway annotations
-	gwAnnotations := make(map[string]string)
-	if gatewayAnnotations != "" {
-		for _, pair := range strings.Split(gatewayAnnotations, ",") {
-			parts := strings.SplitN(pair, "=", 2)
-			if len(parts) == 2 {
-				gwAnnotations[strings.TrimSpace(parts[0])] = strings.TrimSpace(parts[1])
-			}
-		}
-	}
+	gwAnnotations := translator.ParseKeyValueList(gatewayAnnotations)
 
 	// Parse annotation filters
 	var gatewayFilters []string

@@ -43,7 +43,7 @@ var listenerTLSOptionKeyRe = regexp.MustCompile(
 // e.g. "nginx.org/ssl-ecdh-curve=X25519MLKEM768:X25519:prime256v1".
 func ParseListenerTLSOptions(raw string) (map[string]string, error) {
 	options := make(map[string]string)
-	for _, pair := range strings.Split(raw, ",") {
+	for _, pair := range translator.SplitEscaped(raw, ',') {
 		pair = strings.TrimSpace(pair)
 		if pair == "" {
 			continue
@@ -52,7 +52,8 @@ func ParseListenerTLSOptions(raw string) (map[string]string, error) {
 		if !found {
 			return nil, fmt.Errorf("invalid listener TLS option %q (expected key=value)", pair)
 		}
-		options[strings.TrimSpace(key)] = strings.TrimSpace(value)
+		options[translator.UnescapeSeparators(strings.TrimSpace(key))] =
+			translator.UnescapeSeparators(strings.TrimSpace(value))
 	}
 	if err := validateListenerTLSOptions(options); err != nil {
 		return nil, err

@@ -118,7 +118,7 @@ The following table lists the configurable parameters of the ingress-doperator c
 | `operator.ingressNameSnippetsFilter` | SnippetsFilter mappings for ingress name patterns | `""` |
 | `operator.ingressAnnotationSnippetsAdd` | SnippetsFilter add rules based on ingress annotations | `""` |
 | `operator.ingressAnnotationSnippetsRemove` | SnippetsFilter remove rules based on ingress annotations | `""` |
-| `operator.annotationsByClass` | Class-based Gateway infrastructure annotations (`pattern:key=value,key=value;pattern2:key=value`) | `""` |
+| `operator.annotationsByClass` | Class-based Gateway infrastructure annotations (`pattern:key=value,key=value;pattern2:key=value`; `\,`, `\;` and `\\` for a literal comma, semicolon and backslash in a value) | `""` |
 | `operator.gatewayListenerTLSOptions` | `tls.options` on every managed HTTPS listener (`key=value,key=value`) | `""` |
 | `operator.gatewayListenerTLSOptionsByClass` | Class-based listener `tls.options` added on top (`pattern:key=value,key=value;pattern2:key=value`) | `""` |
 | `operator.gatewaySnippetsPolicy` | SnippetsPolicy templates copied per managed Gateway (`gatewayNamePattern:policyName,...`) | `""` |
