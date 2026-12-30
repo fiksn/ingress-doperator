@@ -609,7 +609,9 @@ translated into the Ingress's SnippetsFilter with the ingress-nginx defaults and
 
 ingress-nginx sets the headers with `more_set_headers`, which NGINX Gateway Fabric lacks. The
 emulation uses `add_header` with per-Ingress variables that stay empty unless the origin is
-allowed, and NGINX omits headers with empty values.
+allowed, and NGINX omits headers with empty values. The variables are http-context `map`s keyed
+by the `Origin` header, so they have a value even when a request ends before the location's
+rewrite phase, for example with a `return` in an earlier snippet.
 
 ### Rate limiting (`limit-*`)
 

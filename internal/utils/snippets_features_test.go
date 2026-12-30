@@ -55,31 +55,52 @@ func TestCORS_DisabledUnlessEnabled(t *testing.T) {
 }
 
 func TestCORS_Defaults(t *testing.T) {
-	_, _, location, warnings := featureSnippets(t, map[string]string{"enable-cors": "true"})
+	httpCtx, _, location, warnings := featureSnippets(t, map[string]string{"enable-cors": "true"})
 
 	if len(warnings) != 0 {
 		t.Errorf("unexpected warnings: %v", warnings)
 	}
+	assertContainsAll(t, "http", httpCtx, []string{
+		"map $http_origin $doperator_cors_team_app {\n    default 1;\n}",
+		"map \"$doperator_cors_team_app:$request_method\" $doperator_cors_preflight_team_app {\n" +
+			"    default \"\";\n    \"1:OPTIONS\" 1;\n}",
+		"map $doperator_cors_team_app $doperator_cors_allow_origin_team_app {\n" +
+			"    default \"\";\n    1 \"*\";\n}",
+		`1 "true";`,
+		`1 "GET, PUT, POST, DELETE, PATCH, OPTIONS";`,
+		`1 "` + defaultCORSHeaders + `";`,
+		`1 "1728000";`,
+	})
 	assertContainsAll(t, "location", location, []string{
-		`set $doperator_cors_team_app true;`,
-		`set $doperator_cors_allow_origin_team_app "*";`,
-		`set $doperator_cors_allow_credentials_team_app "true";`,
-		`set $doperator_cors_allow_methods_team_app "GET, PUT, POST, DELETE, PATCH, OPTIONS";`,
-		`set $doperator_cors_allow_headers_team_app "` + defaultCORSHeaders + `";`,
-		`set $doperator_cors_max_age_team_app "1728000";`,
-		`if ($request_method = OPTIONS) { set $doperator_cors_team_app "${doperator_cors_team_app}options"; }`,
-		`if ($doperator_cors_team_app = trueoptions) { return 204; }`,
+		`if ($doperator_cors_preflight_team_app) { return 204; }`,
 		`proxy_hide_header Access-Control-Allow-Origin;`,
 		`add_header Access-Control-Allow-Origin $doperator_cors_allow_origin_team_app always;`,
+		`add_header Access-Control-Allow-Credentials $doperator_cors_allow_credentials_team_app always;`,
 		`add_header Access-Control-Max-Age $doperator_cors_max_age_team_app always;`,
 	})
-	if strings.Contains(location, "$http_origin ~*") || strings.Contains(location, "Expose-Headers") {
-		t.Errorf("any-origin CORS should neither match the origin nor expose headers:\n%s", location)
+	if strings.Contains(httpCtx, "~*") || strings.Contains(location, "Expose-Headers") {
+		t.Errorf("any-origin CORS should neither match the origin nor expose headers:\n%s\n%s", httpCtx, location)
+	}
+}
+
+// The CORS variables must have a value even when the request ends before the location's rewrite
+// phase (a return in an earlier snippet), so the location must not set them.
+func TestCORS_LocationSetsNoVariables(t *testing.T) {
+	for _, origin := range []string{"", "https://app.example.com"} {
+		_, _, location, _ := featureSnippets(t, map[string]string{
+			"enable-cors": "true", "cors-allow-origin": origin,
+		})
+		if strings.Contains(location, "set $doperator_cors") {
+			t.Errorf("cors-allow-origin=%q: location sets CORS variables:\n%s", origin, location)
+		}
+		if !strings.Contains(location, "add_header Access-Control-Allow-Origin") {
+			t.Errorf("cors-allow-origin=%q: missing CORS headers:\n%s", origin, location)
+		}
 	}
 }
 
 func TestCORS_OriginList(t *testing.T) {
-	_, _, location, warnings := featureSnippets(t, map[string]string{
+	httpCtx, _, location, warnings := featureSnippets(t, map[string]string{
 		"enable-cors":            "true",
 		"cors-allow-origin":      "https://app.example.com, https://*.example.org:8443, bad origin",
 		"cors-allow-credentials": "false",
@@ -90,23 +111,26 @@ func TestCORS_OriginList(t *testing.T) {
 	if !containsWarning(warnings, `invalid origin "bad origin"`) {
 		t.Errorf("missing warning for the invalid origin: %v", warnings)
 	}
-	assertContainsAll(t, "location", location, []string{
-		`if ($http_origin ~* "^(https://app\.example\.com|https://[A-Za-z0-9\-]+\.example\.org:8443)$") {`,
-		`    set $doperator_cors_allow_origin_team_app "$http_origin";`,
-		`    set $doperator_cors_expose_headers_team_app "X-Total, X-Page";`,
-		`    set $doperator_cors_max_age_team_app "600";`,
+	assertContainsAll(t, "http", httpCtx, []string{
+		"map $http_origin $doperator_cors_team_app {\n    default \"\";\n" +
+			`    "~*^(https://app\.example\.com|https://[A-Za-z0-9\-]+\.example\.org:8443)$" 1;` + "\n}",
+		"map $doperator_cors_team_app $doperator_cors_allow_origin_team_app {\n" +
+			"    default \"\";\n    1 \"$http_origin\";\n}",
+		"map $doperator_cors_team_app $doperator_cors_expose_headers_team_app {\n" +
+			"    default \"\";\n    1 \"X-Total, X-Page\";\n}",
+		"map $doperator_cors_team_app $doperator_cors_max_age_team_app {\n" +
+			"    default \"\";\n    1 \"600\";\n}",
 	})
-	unconditional := strings.SplitN(location, "if ($http_origin", 2)[0]
-	if strings.Contains(unconditional, "set $doperator_cors_team_app true;") {
-		t.Errorf("CORS enabled for every origin:\n%s", location)
+	if strings.Contains(httpCtx, "default 1;") {
+		t.Errorf("CORS enabled for every origin:\n%s", httpCtx)
 	}
-	if strings.Contains(location, "Allow-Credentials") {
-		t.Errorf("credentials header emitted with cors-allow-credentials=false:\n%s", location)
+	if strings.Contains(httpCtx+location, "Allow-Credentials") || strings.Contains(httpCtx, "allow_credentials") {
+		t.Errorf("credentials header emitted with cors-allow-credentials=false:\n%s\n%s", httpCtx, location)
 	}
 }
 
 func TestCORS_InvalidValuesFallBackToDefaults(t *testing.T) {
-	_, _, location, warnings := featureSnippets(t, map[string]string{
+	httpCtx, _, location, warnings := featureSnippets(t, map[string]string{
 		"enable-cors":            "true",
 		"cors-allow-methods":     "GET; return 200",
 		"cors-allow-headers":     `X-A"`,
@@ -119,22 +143,22 @@ func TestCORS_InvalidValuesFallBackToDefaults(t *testing.T) {
 			t.Errorf("missing warning for invalid %s: %v", key, warnings)
 		}
 	}
-	assertContainsAll(t, "location", location, []string{
+	assertContainsAll(t, "http", httpCtx, []string{
 		`"` + defaultCORSMethods + `"`, `"` + defaultCORSHeaders + `"`, `"1728000"`,
-		`set $doperator_cors_allow_credentials_team_app "true";`,
+		"$doperator_cors_allow_credentials_team_app {\n    default \"\";\n    1 \"true\";",
 	})
-	if strings.Contains(location, "return 200") || strings.Contains(location, `X-A"`) {
-		t.Errorf("invalid value reached the configuration:\n%s", location)
+	if strings.Contains(httpCtx+location, "return 200") || strings.Contains(httpCtx+location, `X-A"`) {
+		t.Errorf("invalid value reached the configuration:\n%s\n%s", httpCtx, location)
 	}
 }
 
 func TestCORS_NoValidOriginIsNotTranslated(t *testing.T) {
-	_, _, location, warnings := featureSnippets(t, map[string]string{
+	httpCtx, _, location, warnings := featureSnippets(t, map[string]string{
 		"enable-cors": "true", "cors-allow-origin": "https://a.example.com/path",
 	})
 
-	if strings.Contains(location, "Access-Control") {
-		t.Errorf("CORS translated without a valid origin:\n%s", location)
+	if strings.Contains(location, "Access-Control") || strings.Contains(httpCtx, "doperator_cors") {
+		t.Errorf("CORS translated without a valid origin:\n%s\n%s", httpCtx, location)
 	}
 	if !containsWarning(warnings, "no valid origin") {
 		t.Errorf("missing warning: %v", warnings)
@@ -142,12 +166,13 @@ func TestCORS_NoValidOriginIsNotTranslated(t *testing.T) {
 }
 
 func TestCORS_WildcardAmongOriginsAllowsAny(t *testing.T) {
-	_, _, location, _ := featureSnippets(t, map[string]string{
+	httpCtx, _, _, _ := featureSnippets(t, map[string]string{
 		"enable-cors": "true", "cors-allow-origin": "https://a.example.com, *",
 	})
 
-	if strings.Contains(location, "$http_origin ~*") || !strings.Contains(location, `allow_origin_team_app "*"`) {
-		t.Errorf("expected any origin to be allowed:\n%s", location)
+	if strings.Contains(httpCtx, "~*") || !strings.Contains(httpCtx, "default 1;") ||
+		!strings.Contains(httpCtx, `1 "*";`) {
+		t.Errorf("expected any origin to be allowed:\n%s", httpCtx)
 	}
 }
 

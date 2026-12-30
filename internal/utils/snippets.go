@@ -578,14 +578,14 @@ func BuildNginxIngressSnippets(
 	id := sanitizeNginxIdentifier(auth.Identifier)
 	mirrorServer, mirrorLocation, mirrorWarnings := buildMirrorConfig(state.mirror, auth.DNSResolver, id)
 	warnings = append(warnings, mirrorWarnings...)
-	corsLocation, corsWarnings := buildCORSConfig(state.cors, id)
+	corsHTTP, corsLocation, corsWarnings := buildCORSConfig(state.cors, id)
 	warnings = append(warnings, corsWarnings...)
 	limitHTTP, limitLocation, limitWarnings := buildRateLimitConfig(state.rateLimit, id)
 	warnings = append(warnings, limitWarnings...)
 	redirectServer, redirectLocation, redirectWarnings := buildRedirectConfig(state.redirect)
 	warnings = append(warnings, redirectWarnings...)
 	extra := extraSnippetLines{
-		http:   append(authHTTP, limitHTTP...),
+		http:   append(append(authHTTP, corsHTTP...), limitHTTP...),
 		server: append(append(redirectServer, authServer...), mirrorServer...),
 		// CORS preflight answers and redirects come before the other rewrite-phase directives
 		// (force-ssl-redirect), as in ingress-nginx.

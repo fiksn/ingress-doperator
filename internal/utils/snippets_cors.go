@@ -39,6 +39,8 @@ const (
 	corsAnyOrigin     = "*"
 
 	annotationTrueValue = "true"
+
+	nginxMapDefaultEmpty = `default "";`
 )
 
 // Value syntax accepted by ingress-nginx; anything else falls back to the default.
@@ -90,48 +92,54 @@ type corsHeader struct {
 	value    string
 }
 
-// buildCORSConfig emulates the ingress-nginx CORS support (enable-cors and the cors-* annotations)
-// in a location. ingress-nginx sets the headers with more_set_headers, which NGINX Gateway Fabric
-// does not have; add_header cannot be conditional, but it omits a header whose value is empty, so
-// every header value is an NGINX variable that is only set when the request's Origin is allowed.
+// buildCORSConfig emulates the ingress-nginx CORS support (enable-cors and the cors-* annotations).
+// ingress-nginx sets the headers with more_set_headers, which NGINX Gateway Fabric does not have;
+// add_header cannot be conditional, but it omits a header whose value is empty, so every header
+// value is an NGINX variable that is only non-empty when the request's Origin is allowed. The
+// variables are http-context maps rather than set in the location: a map always has a value, also
+// for responses that end the request before the location's rewrite phase sets anything (a return
+// in an earlier snippet, a 413), where NGINX would log a "using uninitialized variable" warning.
 // As with ingress-nginx, an allowed preflight (OPTIONS) request is answered with 204 without
 // reaching the backend, and the CORS headers replace the ones the backend sends.
-func buildCORSConfig(cors corsState, id string) (location, warnings []string) {
+func buildCORSConfig(cors corsState, id string) (httpLines, location, warnings []string) {
 	if !cors.enabled {
-		return nil, nil
+		return nil, nil, nil
 	}
 	origins, warnings := corsOrigins(cors.allowOrigin)
 	if len(origins) == 0 {
-		return nil, append(warnings, fmt.Sprintf("%s%s has no valid origin; CORS is not translated",
+		return nil, nil, append(warnings, fmt.Sprintf("%s%s has no valid origin; CORS is not translated",
 			nginxIngressAnnotationPrefix, corsAllowOriginKey))
 	}
 	headers, headerWarnings := corsHeaders(cors, id)
 	warnings = append(warnings, headerWarnings...)
 
 	flag := "$doperator_cors_" + id
-	location = []string{fmt.Sprintf("set %s \"\";", flag)}
-	matched := []string{fmt.Sprintf("set %s true;", flag)}
+	preflight := "$doperator_cors_preflight_" + id
+	allowed := []string{"default 1;"}
+	if origins[0] != corsAnyOrigin {
+		allowed = []string{nginxMapDefaultEmpty, fmt.Sprintf("\"~*%s\" 1;", corsOriginRegex(origins))}
+	}
+	httpLines = []string{
+		nginxMap("$http_origin", flag, allowed),
+		nginxMap(fmt.Sprintf("\"%s:$request_method\"", flag), preflight,
+			[]string{nginxMapDefaultEmpty, "\"1:OPTIONS\" 1;"}),
+	}
 	for _, header := range headers {
-		location = append(location, fmt.Sprintf("set %s \"\";", header.variable))
-		matched = append(matched, fmt.Sprintf("set %s \"%s\";", header.variable, header.value))
+		httpLines = append(httpLines, nginxMap(flag, header.variable,
+			[]string{nginxMapDefaultEmpty, fmt.Sprintf("1 \"%s\";", header.value)}))
 	}
-	if origins[0] == corsAnyOrigin {
-		location = append(location, matched...)
-	} else {
-		location = append(location, fmt.Sprintf("if ($http_origin ~* \"%s\") {\n%s\n}",
-			corsOriginRegex(origins), indentNginxLines(matched)))
-	}
-	location = append(location,
-		fmt.Sprintf("if ($request_method = OPTIONS) { set %s \"${doperator_cors_%s}options\"; }", flag, id),
-		fmt.Sprintf("if (%s = trueoptions) { return 204; }", flag),
-	)
+	location = []string{fmt.Sprintf("if (%s) { return 204; }", preflight)}
 	for _, header := range headers {
 		location = append(location, fmt.Sprintf("proxy_hide_header %s;", header.name))
 	}
 	for _, header := range headers {
 		location = append(location, fmt.Sprintf("add_header %s %s always;", header.name, header.variable))
 	}
-	return location, warnings
+	return httpLines, location, warnings
+}
+
+func nginxMap(source, variable string, entries []string) string {
+	return fmt.Sprintf("map %s %s {\n%s\n}", source, variable, indentNginxLines(entries))
 }
 
 // corsOrigins returns the allowed origins, or just "*" when any origin is allowed.
